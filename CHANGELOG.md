@@ -8,6 +8,7 @@ versions were published on crates.io.
 
 ### Changed
 
+- **Contributors:** the crate is published to crates.io from a tag workflow (`release-crates.yml`) through Trusted Publishing, after approval in the `crates-io` environment.
 - **Pages:** the project site uses the current shared theme (0.23.2).
 - **Project site:** examples and the start-page terminal scene show judge 0.8.0 output on its own source tree (theme 0.17.1).
 
