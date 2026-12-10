@@ -75,6 +75,13 @@ fn collect_pattern_candidates(
     workspace: &judge::ingest::Workspace,
     clippy_json: Option<&Path>,
 ) -> Result<Vec<judge::rules::pattern::PatternCandidate>, CliError> {
+    judge::parse::with_parse_session(|| collect_pattern_candidates_inner(workspace, clippy_json)).0
+}
+
+fn collect_pattern_candidates_inner(
+    workspace: &judge::ingest::Workspace,
+    clippy_json: Option<&Path>,
+) -> Result<Vec<judge::rules::pattern::PatternCandidate>, CliError> {
     let slop_source_files = workspace
         .crates
         .iter()
@@ -164,6 +171,12 @@ pub(crate) fn run_patterns(
 /// [`collect_pattern_candidates`] is shared by `patterns`/`explain-
 /// pattern`/`fix-preview`.
 fn collect_principle_heuristics(
+    workspace: &judge::ingest::Workspace,
+) -> Result<Vec<judge::rules::principle::PrincipleHeuristic>, CliError> {
+    judge::parse::with_parse_session(|| collect_principle_heuristics_inner(workspace)).0
+}
+
+fn collect_principle_heuristics_inner(
     workspace: &judge::ingest::Workspace,
 ) -> Result<Vec<judge::rules::principle::PrincipleHeuristic>, CliError> {
     let boundary_config = load_judge_toml(&workspace.root)?;

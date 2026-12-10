@@ -353,9 +353,11 @@ fn write_cache<T: Serialize>(path: &Path, data: &T) {
         data,
     };
     if let Some(parent) = path.parent() {
+        // Best effort: a cache that cannot be written only costs a refetch.
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(text) = serde_json::to_string(&record) {
+        // Best effort: a cache that cannot be written only costs a refetch.
         let _ = std::fs::write(path, text);
     }
 }

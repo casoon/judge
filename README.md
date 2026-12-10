@@ -33,7 +33,7 @@ See [MIGRATION.md](MIGRATION.md) for breaking changes and CLI migration details.
 
 ## Status
 
-Early stage. The Fast Tier (no build required, `syn`-, Cargo-metadata-, and manifest-based) and a first slice of the Deep Tier (rust-analyzer-based, behind the `deep` Cargo feature) are implemented:
+Pre-1.0 (v0.8.0): interfaces and rules may still change between minor versions; see [CHANGELOG.md](CHANGELOG.md). The Fast Tier (no build required, `syn`-, Cargo-metadata-, and manifest-based) and the Deep Tier (rust-analyzer-based, behind the `deep` Cargo feature) are implemented:
 
 - `cargo judge` — combined findings from every detector that does not require opt-in configuration; the default view is grouped for triage and `--details` lists every finding
 - `cargo judge inspect` — crates, source files, and entry points detected via `cargo metadata`, plus the effective release profile of workspaces that build binaries
@@ -70,8 +70,6 @@ command description, and an assessment (`informational`, `review_recommended`,
 `analysis_incomplete`, or `blocking_findings`). The assessment is a triage
 hint, not an automatic refactoring instruction.
 
-Not yet implemented: several planned maintainability and dependency-hygiene rules.
-
 An MCP server adapter is available separately in [`judge-mcp/`](judge-mcp/) — a thin stdio adapter that shells out to an already-built `cargo-judge` binary and returns its `--format json` output as MCP tool calls; it computes nothing itself and is not a build or install requirement of judge.
 
 ## Health Score
@@ -91,7 +89,7 @@ The Deep Tier loads the workspace into rust-analyzer (`ra_ap_ide`, `ra_ap_load-c
 - `cargo judge dead-code [--include-tests]` — reports `unused-pub-workspace`: `pub` items with no reference from another workspace crate **and** no reachability from a recognized entry point of their own crate. This means "no use found in the examined view", not proven dead. `--include-tests` counts `#[test]`-only references as usage (off by default). Findings carry evidence (root-set size, searched crates, confidence reason) so you can judge the confidence yourself.
 - `cargo judge explain <item-path> --why-live` — the shortest evidenced call path from a recognized entry point (`fn main` in bins/examples; tests and benches with `--include-tests`; `#[no_mangle]`/`#[export_name]`/`#[wasm_bindgen]` always) to the item. Each edge is classified as `static`/`dynamic`/`macro`/`generated`/`unknown`.
 
-Known limits: the workspace is loaded without a proc-macro server and without running build scripts, so code produced by proc macros or `build.rs` is invisible to the analysis. Generic registration macros are not recognized either — an item that is only reached through one can be reported as unused.
+Known limits: by default the workspace is loaded without a proc-macro server and without running build scripts, so code produced by proc macros or `build.rs` is invisible to the analysis. `--expand` (or `[deep] expand = true` in `judge.toml`) loads both; see the [Deep Tier guide](docs/guides/deep-tier.md). Generic registration macros are not recognized either — an item that is only reached through one can be reported as unused.
 
 ## Why judge
 

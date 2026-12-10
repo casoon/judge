@@ -4014,6 +4014,7 @@ fn dup_two(x: i32) -> i32 {
         match judge_toml {
             Some(config) => std::fs::write(dir.join("judge.toml"), config).unwrap(),
             None => {
+                // Best effort: the fixture may not have a judge.toml yet.
                 let _ = std::fs::remove_file(dir.join("judge.toml"));
             }
         }
@@ -4348,6 +4349,48 @@ fn dup_two(x: i32) -> i32 {
         ))
         .unwrap();
         assert!(json.get("rule_overrides").is_none(), "{json}");
+    }
+
+    /// `health` runs inside one parse session; every output mode keeps its
+    /// shape (JSON with and without `--score`, SARIF, baseline save/compare).
+    #[test]
+    fn health_output_modes_work_inside_the_parse_session() {
+        let dir = TempDir::new("health-modes");
+        write_rule_level_fixture(&dir, None);
+
+        let json: serde_json::Value = serde_json::from_str(&run_to_string(
+            &dir,
+            health_cli(OutputFormat::Json, true, false, None),
+        ))
+        .unwrap();
+        assert!(json.get("findings").is_some(), "{json}");
+        assert!(json.get("score").is_some(), "{json}");
+
+        let sarif: serde_json::Value = serde_json::from_str(&run_to_string(
+            &dir,
+            health_cli(OutputFormat::Sarif, false, false, None),
+        ))
+        .unwrap();
+        assert_eq!(sarif["version"], "2.1.0");
+
+        let mut out = Vec::new();
+        run_in_dir(
+            &dir,
+            health_cli(OutputFormat::Tty, false, true, None),
+            &mut out,
+        )
+        .expect("baseline must save");
+        let delta: serde_json::Value = serde_json::from_str(&run_to_string(
+            &dir,
+            health_cli(
+                OutputFormat::Json,
+                false,
+                false,
+                Some(PathBuf::from(DEFAULT_BASELINE_HEALTH)),
+            ),
+        ))
+        .unwrap();
+        assert!(delta.is_object(), "{delta}");
     }
 
     /// A health score saved under one set of rule levels is not compared

@@ -310,7 +310,7 @@ pub fn load(manifest_path: Option<&Path>) -> Result<Workspace, IngestError> {
             .collect();
 
         crates.push(CrateInfo {
-            name: package.name.to_string(),
+            name: package.name.clone(),
             version: package.version.to_string(),
             manifest_path,
             root,

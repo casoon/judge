@@ -457,7 +457,7 @@ pub fn build_crate_graph(manifest_path: Option<&Path>) -> Result<CrateGraph, Bou
     let known_crate_names: HashSet<String> = metadata
         .packages
         .iter()
-        .map(|package| package.name.to_string())
+        .map(|package| package.name.clone())
         .collect();
 
     let mut edges: HashMap<String, Vec<String>> = HashMap::new();
@@ -470,7 +470,7 @@ pub fn build_crate_graph(manifest_path: Option<&Path>) -> Result<CrateGraph, Bou
             .collect();
         deps.sort();
         deps.dedup();
-        edges.insert(package.name.to_string(), deps);
+        edges.insert(package.name.clone(), deps);
     }
 
     Ok(CrateGraph { edges })

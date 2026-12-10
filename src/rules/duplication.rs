@@ -453,7 +453,7 @@ struct FuncTokens {
     file: PathBuf,
     source: Rc<str>,
     tokens: Vec<TokenUnit>,
-    suppressed: Rc<Vec<(usize, usize)>>,
+    suppressed: Rc<[(usize, usize)]>,
     item_suppressed: bool,
     /// First and last source line of the whole function item.
     item_lines: (usize, usize),
@@ -532,7 +532,7 @@ fn collect_function_tokens(
         |err| DuplicationError::Parse(path.to_path_buf(), err),
     )?;
     let ast = &parsed.ast;
-    let suppressed = Rc::new(suppressed_ranges(path, &parsed.source)?);
+    let suppressed = Rc::from(suppressed_ranges(path, &parsed.source)?);
     let mut item_suppressions = item_suppression_lines(path, &parsed.source)?;
     let source: Rc<str> = Rc::from(parsed.source.as_str());
     cfg_builder.add_file(path, ast);

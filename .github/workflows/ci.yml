@@ -67,3 +67,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo check
         run: cargo check --all-targets --all-features
+
+  judge-mcp:
+    name: judge-mcp (build + tests, smoke against cargo-judge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build cargo-judge for the smoke test
+        run: cargo build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: judge-mcp/package-lock.json
+      - name: npm ci
+        working-directory: judge-mcp
+        run: npm ci
+      - name: Build and test
+        working-directory: judge-mcp
+        run: npm test
+        env:
+          JUDGE_REAL_BINARY: ${{ github.workspace }}/target/debug/cargo-judge

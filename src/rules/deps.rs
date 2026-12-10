@@ -1130,7 +1130,7 @@ fn resolve_full_metadata(
     let repository: HashMap<String, Option<String>> = metadata
         .packages
         .iter()
-        .map(|package| (package.name.to_string(), package.repository.clone()))
+        .map(|package| (package.name.clone(), package.repository.clone()))
         .collect();
     let Some(resolve) = metadata.resolve else {
         return Ok(FullMetadataResolve {
@@ -1147,7 +1147,7 @@ fn resolve_full_metadata(
     let id_to_name: HashMap<&cargo_metadata::PackageId, String> = metadata
         .packages
         .iter()
-        .map(|package| (&package.id, package.name.to_string()))
+        .map(|package| (&package.id, package.name.clone()))
         .collect();
 
     let mut transitive_deps: HashMap<String, usize> = HashMap::new();

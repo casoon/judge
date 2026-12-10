@@ -1456,7 +1456,7 @@ fn simple(a: i32, b: i32) -> i32 {
             "got {volume}, expected {expected_volume}"
         );
 
-        // MI_raw = 171 - 5.2*ln(volume) - 0.23*1 - 16.2*ln(3); MI = max(0, MI_raw * 100 / 171).
+        // Hand calculation with CC = 1 and 3 lines of code, independent of the implementation.
         let expected_mi_raw = 171.0 - 5.2 * expected_volume.ln() - 0.23 * 1.0 - 16.2 * 3.0_f64.ln();
         let expected_mi = (expected_mi_raw * 100.0 / 171.0).max(0.0);
         assert!(

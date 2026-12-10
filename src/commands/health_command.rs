@@ -22,7 +22,16 @@ use judge::finding::Report;
 use std::io::Write;
 use std::path::Path;
 
+/// Runs inside a parse session so `complexity`, `slop`, `slop_structural` and
+/// `security` read and parse each source file once between them. The
+/// `ParseSummary` is deliberately not surfaced: `health` reports no
+/// `analysis_universe.parse` field today, and adding one would change the
+/// JSON/SARIF contract.
 pub(crate) fn run(options: HealthOptions, out: &mut dyn Write) -> Result<CommandOutcome, CliError> {
+    judge::parse::with_parse_session(|| run_inner(options, out)).0
+}
+
+fn run_inner(options: HealthOptions, out: &mut dyn Write) -> Result<CommandOutcome, CliError> {
     let HealthOptions {
         score: show_score,
         show_cascades,

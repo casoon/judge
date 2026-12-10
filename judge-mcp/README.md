@@ -1,8 +1,8 @@
 # judge-mcp
 
 A thin [MCP](https://modelcontextprotocol.io) adapter over the `cargo-judge`
-CLI. It **berechnet keine eigenen Befunde und ist weder Installations- noch
-Laufzeitvoraussetzung von judge.** Every tool call shells out to an
+CLI. It **computes no findings of its own and is neither an install nor a runtime
+requirement of judge.** Every tool call shells out to an
 already-built `cargo-judge` binary and returns its `--format json` output
 structured for an MCP client — no state, no cloud, no network beyond that
 local subprocess call.
