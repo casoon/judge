@@ -9,6 +9,7 @@ export default defineConfig({
   integrations: [
     casoonPages({
       name: 'judge',
+      casoon: { path: '/tool-engineering/', label: 'Tool Engineering' },
       description:
         'Deterministic post-refactoring analysis for Rust workspaces: evidence-backed findings, baselines and CI verdicts.',
       tagline: 'Post-refactoring analysis for Rust',
