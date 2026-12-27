@@ -591,7 +591,7 @@ fn expansions_at(
 }
 
 /// The function a path expression or method call at `name_ref` resolves to.
-fn resolve_function(
+pub(crate) fn resolve_function(
     sema: &Semantics<'_, RootDatabase>,
     name_ref: &ast::NameRef,
 ) -> Option<ra_ap_hir::Function> {

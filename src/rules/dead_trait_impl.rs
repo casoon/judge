@@ -22,17 +22,16 @@
 //!   only sees explicit `.method()` calls.
 //! - `Display`/`Debug::fmt` are invoked by formatting macros through
 //!   non-obvious internal paths, not a plain `.fmt()` call in user code.
-//! - `Default::default()`/`From::from()` are typically called as associated
-//!   functions (`Type::default()`), which parse as [`ast::CallExpr`], not
-//!   [`ast::MethodCallExpr`] — invisible to this check.
+//! - `Default::default()`/`From::from()` are often called implicitly, by
+//!   derives, `?` and `.into()`.
 //! - `Hash`, `Iterator`/`IntoIterator` (for-loop desugaring), serde's
 //!   `Serialize`/`Deserialize` (invoked reflectively by derive-generated
 //!   code) — the same class of compiler/macro-implicit invocation.
 //!
 //! A custom, workspace-defined trait has none of that compiler magic or
-//! operator sugar: for such a trait, an explicit `.method()` call really is
-//! (barring the generic-dispatch blind spot below) the only way it gets
-//! invoked, so scoping to workspace-local trait definitions excludes all of
+//! operator sugar: for such a trait, an explicit call (`value.method()` or
+//! `Type::method(..)`) really is (barring the generic-dispatch blind spot
+//! below) the only way it gets invoked, so scoping to workspace-local trait definitions excludes all of
 //! the above in one principled step instead of maintaining a blocklist of
 //! "known compiler-magic traits".
 //!
@@ -52,17 +51,16 @@
 //!    only if that trait's defining crate is one of the analyzed workspace's
 //!    own crates (see `is_workspace_local_trait`) — never `std`/`core`/
 //!    `alloc` or an external dependency.
-//! 3. **Deep-Tier call-site scan**: one pass over every [`ast::MethodCallExpr`]
-//!    in the whole workspace, resolving each via
-//!    [`Semantics::resolve_method_call`](ra_ap_hir::SemanticsImpl::resolve_method_call) to the concrete [`ra_ap_hir::Function`]
-//!    Rust's own static dispatch selected — already the specific impl's own
-//!    function, not the trait's abstract signature — then
+//! 3. **Deep-Tier call-site scan**: one pass over every method call and path
+//!    in the whole workspace, including the code macro calls expand to, so a
+//!    call inside `println!(..)` counts. Each is resolved to the
+//!    [`ra_ap_hir::Function`] static dispatch selects, then
 //!    [`ra_ap_hir::AsAssocItem::as_assoc_item`]/[`ra_ap_hir::AssocItem::container`]
-//!    to recover the exact [`ra_ap_hir::Impl`] block a call site resolved to.
-//!    No find-all-refs/reference-search ambiguity to resolve: this directly
-//!    answers "which impl" per call site.
-//! 4. **Flag**: any step-2 candidate whose [`ra_ap_hir::Impl`] never appears
-//!    among the step-3 resolved call sites — one [`Finding`] per dead impl
+//!    recover the exact [`ra_ap_hir::Impl`] block. A method call on a `dyn`
+//!    receiver resolves to the trait instead: any impl of that trait may run,
+//!    so all of them count as called.
+//! 4. **Flag**: any step-2 candidate whose [`ra_ap_hir::Impl`] is not among
+//!    the impls step 3 found called — one [`Finding`] per dead impl
 //!    block, not per method (the todo.md wording is about the impl block as a
 //!    whole, not individual methods).
 //!
@@ -82,7 +80,7 @@ use std::path::{Path, PathBuf};
 use proc_macro2::Span;
 use ra_ap_hir::{AsAssocItem, AssocItemContainer, Semantics};
 use ra_ap_ide::RootDatabase;
-use ra_ap_syntax::{AstNode, ast};
+use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 use serde_json::json;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -93,16 +91,16 @@ use crate::functions::{attrs_have_cfg_test, type_name};
 use crate::ingest::Workspace;
 use crate::rules::dead_code::DeadCodeError;
 
-/// A non-absolute claim: only that no `.method()` call site resolved to this
+/// A non-absolute claim: only that no call site resolved to this
 /// impl block anywhere in the examined workspace — never that the impl is
 /// unreachable in every real build, and never for a trait defined outside the
 /// workspace (see the module docs, todo.md §17.3, §17.4).
 pub const DEAD_TRAIT_IMPL_RULE: &str = "dead-trait-impl";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const DEAD_TRAIT_IMPL_RULE_REVISION: u32 = 1;
+pub const DEAD_TRAIT_IMPL_RULE_REVISION: u32 = 2;
 
 const DEAD_TRAIT_IMPL_REASON: &str =
-    "no resolved .method() call site found for this trait impl anywhere in the examined workspace";
+    "no resolved call site found for this trait impl anywhere in the examined workspace";
 
 #[derive(Debug, Default)]
 pub struct DeadTraitImplReport {
@@ -261,6 +259,71 @@ fn is_workspace_local_trait(
     ))
 }
 
+/// The impls called somewhere in the workspace (see the module docs, step 3).
+#[derive(Default)]
+struct CalledImpls {
+    impls: HashSet<ra_ap_hir::Impl>,
+    /// Traits with a method called on a `dyn` receiver.
+    dyn_traits: HashSet<ra_ap_hir::Trait>,
+}
+
+impl CalledImpls {
+    /// Records every call below `root`, following macro calls into their
+    /// expansion.
+    fn collect(&mut self, sema: &Semantics<'_, RootDatabase>, root: SyntaxNode) {
+        let mut pending = vec![root];
+        while let Some(root) = pending.pop() {
+            for node in root.descendants() {
+                if let Some(call) = ast::MacroCall::cast(node.clone()) {
+                    pending.extend(sema.expand_macro_call(&call).map(|it| it.value));
+                } else if let Some(name_ref) = ast::NameRef::cast(node) {
+                    self.record(sema, &name_ref);
+                }
+            }
+        }
+    }
+
+    fn record(&mut self, sema: &Semantics<'_, RootDatabase>, name_ref: &ast::NameRef) {
+        let Some(item) = crate::deep::resolve_function(sema, name_ref)
+            .and_then(|function| function.as_assoc_item(sema.db))
+        else {
+            return;
+        };
+        match item.container(sema.db) {
+            AssocItemContainer::Impl(impl_) => {
+                self.impls.insert(impl_);
+            }
+            AssocItemContainer::Trait(trait_) => {
+                if has_dyn_receiver(sema, name_ref) {
+                    self.dyn_traits.insert(trait_);
+                }
+            }
+        }
+    }
+
+    fn contains(&self, impl_: ra_ap_hir::Impl, db: &RootDatabase) -> bool {
+        self.impls.contains(&impl_)
+            || impl_
+                .trait_(db)
+                .is_some_and(|trait_| self.dyn_traits.contains(&trait_))
+    }
+}
+
+/// Whether `name_ref` names the method of a call on a `dyn Trait` value, also
+/// behind references and smart pointers.
+fn has_dyn_receiver(sema: &Semantics<'_, RootDatabase>, name_ref: &ast::NameRef) -> bool {
+    let receiver = name_ref
+        .syntax()
+        .parent()
+        .and_then(ast::MethodCallExpr::cast)
+        .and_then(|call| call.receiver());
+    let Some(info) = receiver.and_then(|receiver| sema.type_of_expr(&receiver)) else {
+        return false;
+    };
+    let ty = info.adjusted();
+    ty.autoderef(sema.db).any(|ty| ty.as_dyn_trait().is_some())
+}
+
 fn finding_for(candidate: &ImplCandidate) -> Finding {
     let evidence = json!({
         "tier": "deep",
@@ -355,10 +418,9 @@ pub fn analyze_workspace_with(
         }
         report.checked = resolved.len();
 
-        // Step 3: one pass over every method-call expression in the whole
-        // workspace, resolving each to the exact `hir::Impl` it dispatches
-        // to (see the module docs).
-        let mut called: HashSet<ra_ap_hir::Impl> = HashSet::new();
+        // Step 3: one pass over every call in the whole workspace, resolving
+        // each to the impl it dispatches to (see the module docs).
+        let mut called = CalledImpls::default();
         for krate in &workspace.crates {
             for file in &krate.source_files {
                 if !file.kind.is_locally_reportable() {
@@ -368,28 +430,14 @@ pub fn analyze_workspace_with(
                     continue;
                 };
                 let source_file = sema.parse_guess_edition(file_id);
-                for method_call in source_file
-                    .syntax()
-                    .descendants()
-                    .filter_map(ast::MethodCallExpr::cast)
-                {
-                    let Some(function) = sema.resolve_method_call(&method_call) else {
-                        continue;
-                    };
-                    let Some(assoc_item) = function.as_assoc_item(db) else {
-                        continue;
-                    };
-                    if let AssocItemContainer::Impl(impl_) = assoc_item.container(db) {
-                        called.insert(impl_);
-                    }
-                }
+                called.collect(&sema, source_file.syntax().clone());
             }
         }
 
         // Step 4: flag every resolved candidate whose impl never appeared
         // among the resolved call sites.
         for (candidate, hir_impl) in &resolved {
-            if !called.contains(hir_impl) {
+            if !called.contains(*hir_impl, db) {
                 report.findings.push(finding_for(candidate));
             }
         }
@@ -597,5 +645,69 @@ pub fn run() -> String {
         );
         assert!(findings[0].location.item_path.contains("Human"));
         assert!(!findings[0].location.item_path.contains("Robot"));
+    }
+
+    const GREETER_AND_ROBOT: &str = r#"
+pub trait Greeter {
+    fn greet(&self) -> String;
+}
+
+pub struct Robot;
+
+impl Greeter for Robot {
+    fn greet(&self) -> String {
+        "beep".to_string()
+    }
+}
+"#;
+
+    fn assert_robot_impl_is_called(name: &str, caller: &str) {
+        let dir = TempDir::new(name);
+        let workspace =
+            load_single_crate_workspace(&dir, &format!("{GREETER_AND_ROBOT}\n{caller}\n"));
+
+        let report = analyze_workspace(&workspace).unwrap();
+
+        assert!(
+            dead_trait_impl_findings(&report).is_empty(),
+            "{caller}: {:?}",
+            report.findings
+        );
+    }
+
+    #[test]
+    fn a_call_inside_a_macro_counts() {
+        assert_robot_impl_is_called(
+            "dead-trait-impl-println",
+            r#"pub fn run() { println!("{}", Robot.greet()); }"#,
+        );
+        assert_robot_impl_is_called(
+            "dead-trait-impl-own-macro",
+            "macro_rules! greet { ($it:expr) => { $it.greet() }; }\npub fn run() -> String { greet!(Robot) }",
+        );
+    }
+
+    #[test]
+    fn a_call_by_path_counts() {
+        assert_robot_impl_is_called(
+            "dead-trait-impl-type-path",
+            "pub fn run() -> String { Robot::greet(&Robot) }",
+        );
+        assert_robot_impl_is_called(
+            "dead-trait-impl-trait-path",
+            "pub fn run() -> String { Greeter::greet(&Robot) }",
+        );
+    }
+
+    #[test]
+    fn a_call_through_dyn_counts_for_every_impl_of_the_trait() {
+        assert_robot_impl_is_called(
+            "dead-trait-impl-dyn-ref",
+            "pub fn run(greeter: &dyn Greeter) -> String { greeter.greet() }",
+        );
+        assert_robot_impl_is_called(
+            "dead-trait-impl-dyn-box",
+            "pub fn run(all: Vec<Box<dyn Greeter>>) -> Vec<String> { all.iter().map(|it| it.greet()).collect() }",
+        );
     }
 }
