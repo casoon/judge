@@ -46,14 +46,17 @@ reaches under any of the listed combinations. A function behind
 `#[cfg(feature = "legacy")]`, for example, is reported when no combination turns `legacy` on. The rule
 is advisory and never fails a verdict. Without `combinations` it does not run.
 
-- Only the findings about functions are meaningful at the moment. Types, traits, consts and statics
-  are reported even when they are used.
 - Each list is a complete feature set. Default features are off unless the list names `"default"`.
 - In a workspace, `"extended"` turns the feature on in the crates that have it, and
   `"my-crate/extended"` in one crate.
-- judge does not check the names. A combination with a feature that does not exist is evaluated
-  without any features, which can lead to false findings.
+- A combination with a feature that does not exist is a configuration error (exit 2). That includes
+  `"default"` when no crate defines it.
 - A combination you do not list is never checked. An item used only there is reported.
+- A type, trait, const or static counts as used by any reference, even one in code that the
+  combination turns off.
+- Expect false findings in libraries: public functions without a caller in the workspace are
+  reported, and so are trait methods that are only called implicitly, such as `fmt` through
+  `println!`, and their helpers.
 - Every combination loads the workspace once more, so the run gets longer with each one.
 
 ## explain --why-live

@@ -32,6 +32,7 @@ versions were published on crates.io.
 - **dupes, patterns:** `level = "off"` in `judge.toml` also hides the clone families in `dupes` and the candidates in `patterns`.
 - **dupes, map:** out-of-line `#[cfg(test)] mod` files are treated as test code like inline `#[cfg(test)]` modules.
 - **explain:** `--why-live` finds a function in a file module by its full path (`my_crate::parser::parse`, `crate::parser::parse`); it used to report that no such function exists.
+- **feature-gated-dead-code:** types, traits, consts and statics are reported only when nothing refers to them; every one of them used to be reported. A combination with an unknown feature is a configuration error (exit 2); it used to be checked without any features.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 - **internal-leak:** crates in `internal_crates` with a hyphen in their name or a custom `[lib] name` are matched; they were accepted but never reported.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.

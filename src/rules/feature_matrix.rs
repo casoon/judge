@@ -39,12 +39,19 @@
 //! duplicating `unused-pub-workspace`'s cross-crate reference check), this
 //! rule checks reachability only, a different axis visibility does not
 //! affect.
+//!
+//! **Types, traits, consts and statics are judged by references, not by
+//! calls**, as in [`crate::rules::dead_code`]: the call hierarchy only follows
+//! functions, so for these items any reference counts as use, including one
+//! from code that a combination switches off. An associated const or type of a
+//! trait impl is never judged: the trait requires it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use cargo_metadata::CargoOpt;
 use ra_ap_ide::FilePosition;
 
-use crate::deep::{CargoFeatures, DeepContext, DeepError};
+use crate::deep::{self, CargoFeatures, DeepContext, DeepError};
 use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Severity};
 use crate::functions::walk_functions;
 use crate::ingest::Workspace;
@@ -58,10 +65,12 @@ use crate::rules::dead_code::{DeadCodeError, reachability_error, walk_type_items
 pub const FEATURE_GATED_DEAD_CODE_RULE: &str = "feature-gated-dead-code";
 /// Bump when the feature-gated-dead-code rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const FEATURE_GATED_DEAD_CODE_RULE_REVISION: u32 = 1;
+pub const FEATURE_GATED_DEAD_CODE_RULE_REVISION: u32 = 2;
 
 const FEATURE_GATED_DEAD_CODE_REASON: &str = "not reachable from any recognized entry point \
     under any of the configured [feature_matrix] combinations, in the examined reachability view";
+const UNREFERENCED_TYPE_ITEM_REASON: &str = "no reference found under any of the configured \
+    [feature_matrix] combinations, in the examined view";
 
 #[derive(Debug, Default)]
 pub struct FeatureMatrixReport {
@@ -80,6 +89,8 @@ pub struct FeatureMatrixReport {
 struct Candidate {
     file_path: PathBuf,
     qualified_name: String,
+    /// `false` for a type, trait, const or static — see the module docs.
+    is_function: bool,
     offset: u32,
     line: usize,
 }
@@ -100,14 +111,19 @@ fn collect_candidates(workspace: &Workspace) -> (Vec<Candidate>, Vec<DeadCodeErr
             candidates.push(Candidate {
                 file_path: file.path.clone(),
                 qualified_name: site.qualified_name,
+                is_function: true,
                 offset: site.ident_span.byte_range().start as u32,
                 line: site.ident_span.start().line,
             });
         });
         walk_type_items(ast, |site| {
+            if site.in_trait_impl {
+                return;
+            }
             candidates.push(Candidate {
                 file_path: file.path.clone(),
                 qualified_name: site.qualified_name,
+                is_function: false,
                 offset: site.ident_span.byte_range().start as u32,
                 line: site.ident_span.start().line,
             });
@@ -118,13 +134,18 @@ fn collect_candidates(workspace: &Workspace) -> (Vec<Candidate>, Vec<DeadCodeErr
 }
 
 fn finding_for(candidate: &Candidate, combinations: &[Vec<String>]) -> Finding {
+    let reason = if candidate.is_function {
+        FEATURE_GATED_DEAD_CODE_REASON
+    } else {
+        UNREFERENCED_TYPE_ITEM_REASON
+    };
     let evidence = serde_json::json!({
         "tier": "deep",
         "file": candidate.file_path,
         "item_path": candidate.qualified_name,
         "combinations_checked": combinations,
         "line": candidate.line,
-        "reason": FEATURE_GATED_DEAD_CODE_REASON,
+        "reason": reason,
     });
     Finding::new(
         format!(
@@ -143,6 +164,24 @@ fn finding_for(candidate: &Candidate, combinations: &[Vec<String>]) -> Finding {
         Origin::Code,
         Some(evidence),
     )
+}
+
+/// Checks that Cargo accepts every configured combination. rust-analyzer loads
+/// a combination with an unknown feature without any features instead of
+/// failing, so callers must check before [`analyze_workspace`].
+pub fn validate_combinations(
+    workspace_root: &Path,
+    combinations: &[Vec<String>],
+) -> Result<(), DeadCodeError> {
+    for combination in combinations {
+        cargo_metadata::MetadataCommand::new()
+            .manifest_path(workspace_root.join("Cargo.toml"))
+            .features(CargoOpt::NoDefaultFeatures)
+            .features(CargoOpt::SomeFeatures(combination.clone()))
+            .exec()
+            .map_err(|err| DeadCodeError::FeatureCombination(combination.clone(), err))?;
+    }
+    Ok(())
 }
 
 /// Checks every candidate item's reachability under every configured
@@ -226,12 +265,14 @@ pub fn analyze_workspace_with_expand(
                 file_id,
                 offset: candidate.offset.into(),
             };
-            match reachability::is_reachable_from_entry(
-                &graph,
-                &entry_keys,
-                position,
-                include_tests,
-            ) {
+            let used = if candidate.is_function {
+                reachability::is_reachable_from_entry(&graph, &entry_keys, position, include_tests)
+            } else {
+                deep::reference_count(&analysis, position, include_tests)
+                    .map(|count| count > 0)
+                    .map_err(ReachabilityError::Deep)
+            };
+            match used {
                 Ok(true) => reachable_anywhere[index] = true,
                 Ok(false) => {}
                 // The file resolved, but this specific position didn't — the
@@ -442,5 +483,73 @@ path = "src/bin/tool.rs"
             "always_here is reachable under every combination and must not fire: {:?}",
             report.findings
         );
+    }
+
+    /// Types, traits, consts and statics have no callers: any reference counts
+    /// as use, and an item no combination compiles in is reported.
+    #[test]
+    fn types_and_consts_are_judged_by_references() {
+        let dir = TempDir::new("feature-matrix-types");
+        let workspace = load_single_crate_workspace(
+            &dir,
+            r#"const LIMIT: u8 = 1;
+const UNUSED_LIMIT: u8 = 2;
+struct Named;
+struct Unused;
+trait Speak {
+    type Out;
+    const LOUD: bool;
+    fn speak(&self) -> u8;
+}
+impl Speak for Named {
+    type Out = u8;
+    const LOUD: bool = true;
+    fn speak(&self) -> u8 {
+        LIMIT
+    }
+}
+#[cfg(feature = "x")]
+struct GatedByX;
+#[cfg(feature = "x")]
+pub fn under_x() -> GatedByX {
+    GatedByX
+}
+"#,
+        );
+        let type_items = |combinations: &[Vec<String>]| -> Vec<String> {
+            let report = analyze_workspace(&workspace, combinations, true).unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            report
+                .findings
+                .iter()
+                .filter(|f| f.evidence.as_ref().unwrap()["reason"] == UNREFERENCED_TYPE_ITEM_REASON)
+                .map(|f| f.location.item_path.clone())
+                .collect()
+        };
+
+        assert_eq!(
+            type_items(&[vec![]]),
+            ["UNUSED_LIMIT", "Unused", "GatedByX"]
+        );
+        assert_eq!(
+            type_items(&[vec!["x".to_string()]]),
+            ["UNUSED_LIMIT", "Unused"]
+        );
+    }
+
+    #[test]
+    fn a_combination_with_an_unknown_feature_is_rejected() {
+        let dir = TempDir::new("feature-matrix-unknown-feature");
+        let workspace = load_single_crate_workspace(&dir, "");
+        let validate = |combination: &[&str]| {
+            let combination = combination.iter().map(ToString::to_string).collect();
+            validate_combinations(&workspace.root, &[combination])
+        };
+
+        assert!(validate(&[]).is_ok());
+        assert!(validate(&["default", "x"]).is_ok());
+        let message = validate(&["x", "nope"]).unwrap_err().to_string();
+        assert!(message.contains(r#"["x", "nope"]"#), "{message}");
+        assert!(message.contains("feature: nope"), "{message}");
     }
 }

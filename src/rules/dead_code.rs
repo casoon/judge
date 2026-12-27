@@ -193,6 +193,9 @@ pub enum DeadCodeError {
     Io(PathBuf, std::io::Error),
     Parse(PathBuf, syn::Error),
     Metadata(cargo_metadata::Error),
+    /// Cargo rejects a `[feature_matrix]` combination, usually because of an
+    /// unknown feature.
+    FeatureCombination(Vec<String>, cargo_metadata::Error),
 }
 
 impl std::fmt::Display for DeadCodeError {
@@ -202,6 +205,10 @@ impl std::fmt::Display for DeadCodeError {
             Self::Io(path, err) => fmt_io_error(f, path, err),
             Self::Parse(path, err) => fmt_parse_error(f, path, err),
             Self::Metadata(err) => write!(f, "failed to read cargo metadata: {err}"),
+            Self::FeatureCombination(combination, err) => write!(
+                f,
+                "[feature_matrix] combination {combination:?} is not usable: {err}"
+            ),
         }
     }
 }
@@ -256,6 +263,9 @@ pub(crate) struct TypeItemSite<'ast> {
     pub(crate) qualified_name: String,
     pub(crate) ident_span: Span,
     pub(crate) vis: &'ast syn::Visibility,
+    /// Whether the item sits in an `impl Trait for Type` block, where the
+    /// trait requires it whether or not anything names it.
+    pub(crate) in_trait_impl: bool,
 }
 
 /// Generates the standard visitor callback for declaration kinds that only
@@ -315,6 +325,7 @@ pub(crate) fn walk_type_items<'ast>(
 ) {
     struct Walker<F> {
         path: Vec<String>,
+        in_trait_impl: bool,
         on_item: F,
     }
 
@@ -334,6 +345,7 @@ pub(crate) fn walk_type_items<'ast>(
                 qualified_name,
                 ident_span,
                 vis,
+                in_trait_impl: self.in_trait_impl,
             });
         }
     }
@@ -353,7 +365,9 @@ pub(crate) fn walk_type_items<'ast>(
 
         fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
             self.path.push(type_name(&node.self_ty));
+            let outer = std::mem::replace(&mut self.in_trait_impl, node.trait_.is_some());
             visit::visit_item_impl(self, node);
+            self.in_trait_impl = outer;
             self.path.pop();
         }
 
@@ -373,6 +387,7 @@ pub(crate) fn walk_type_items<'ast>(
 
     let mut walker = Walker {
         path: Vec::new(),
+        in_trait_impl: false,
         on_item,
     };
     walker.visit_file(file);
