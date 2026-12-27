@@ -4376,6 +4376,29 @@ fn dup_two(x: i32) -> i32 {
 
     /// `health` runs inside one parse session; every output mode keeps its
     /// shape (JSON with and without `--score`, SARIF, baseline save/compare).
+    /// A broken file must not raise the score: its lines count while its
+    /// findings are missing. Plain `health` keeps reporting the parse error.
+    #[test]
+    fn health_score_is_withheld_when_a_file_cannot_be_parsed() {
+        let dir = TempDir::new("health-unparsed");
+        write_unparseable_fixture(&dir);
+
+        for format in [OutputFormat::Tty, OutputFormat::Json] {
+            let mut out = Vec::new();
+            let result = run_in_dir(&dir, health_cli(format, true, false, None), &mut out);
+            assert_eq!(exit_code(&result), 2, "{format:?}");
+            let text = String::from_utf8(out).unwrap();
+            assert!(!text.contains("score"), "{text}");
+        }
+
+        let result = run_in_dir(
+            &dir,
+            health_cli(OutputFormat::Tty, false, false, None),
+            &mut Vec::new(),
+        );
+        assert_eq!(exit_code(&result), 0);
+    }
+
     #[test]
     fn health_output_modes_work_inside_the_parse_session() {
         let dir = TempDir::new("health-modes");

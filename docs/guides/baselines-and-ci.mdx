@@ -96,8 +96,8 @@ advisory findings are not scored.
 - A trend is shown only with `--baseline PATH`, and only when the baseline used the same score
   formula version, the same crate profiles and the same `[rules.<id>] level` overrides. Anything
   else is reported as not comparable.
-- Without a basis for a score, for example no authored lines of code, the score is reported as
-  unavailable and judge exits with 2 — never a fake perfect score.
+- Without a basis for a score, for example no authored lines of code or a source file that cannot
+  be parsed, the score is reported as unavailable and judge exits with 2 — never a fake perfect score.
 
 Per-crate weighting profiles are opt-in in `judge.toml`:
 
