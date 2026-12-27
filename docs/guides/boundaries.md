@@ -63,6 +63,7 @@ With this list, `pub fn load() -> store::State` in another crate is reported as 
 rule is gating, so a new leak fails a `cargo judge api --baseline PATH` run. Without the list, or
 without the `deep` feature, the rule does not run; no finding then means "not checked".
 
+- List package names as in `Cargo.toml`, for example `app-core`.
 - `internal_crates` is a top-level key. Below a `[table]` or `[[boundary]]` it belongs to that table,
   and judge exits with 2.
 - A crate the workspace does not have is a configuration error (exit 2). `allow_empty` does not
@@ -70,7 +71,6 @@ without the `deep` feature, the rule does not run; no finding then means "not ch
 - Only parameter and return types of public functions are checked, plus one level inside a standard
   container such as `Vec<State>`. Tuples, slices, `dyn Trait` and function pointers are not
   looked into.
-- A crate with a hyphen in its name, such as `app-core`, is accepted but currently never matched.
 
 ## Checking
 

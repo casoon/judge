@@ -73,7 +73,7 @@ use serde_json::json;
 
 use crate::deep::{DeepContext, DeepError, FileId};
 use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Severity};
-use crate::ingest::Workspace;
+use crate::ingest::{EntryPointKind, Workspace};
 use crate::rules::api_surface::{self, PubFnCandidate, SEMVER_HAZARD_RULE};
 
 /// Rule id for `internal-leak` (see todo.md §3.H): a narrower, explicitly
@@ -86,7 +86,7 @@ use crate::rules::api_surface::{self, PubFnCandidate, SEMVER_HAZARD_RULE};
 /// precedent `crate::rules::dead_code`'s rules follow for their own rule ids.
 pub const INTERNAL_LEAK_RULE: &str = "internal-leak";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const INTERNAL_LEAK_RULE_REVISION: u32 = 1;
+pub const INTERNAL_LEAK_RULE_REVISION: u32 = 2;
 
 /// Rule id for `re-export-chain` (see todo.md §H "mehrstufige `pub use`-
 /// Ketten, die Ownership verschleiern"): a `pub use` whose public path
@@ -789,6 +789,20 @@ fn internal_leak_finding(candidate: &PubFnCandidate, site: &str, leak: &LeakedTy
     )
 }
 
+/// The library names of the workspace crates in `packages`, as code refers to
+/// them. `judge.toml` names packages (`app-core`), but a leaked type's
+/// `defining_crate` is a library name (`app_core`, or a custom `[lib] name`).
+fn library_names(workspace: &Workspace, packages: &[String]) -> HashSet<String> {
+    workspace
+        .crates
+        .iter()
+        .filter(|krate| packages.contains(&krate.name))
+        .flat_map(|krate| &krate.entry_points)
+        .filter(|entry| entry.kind == EntryPointKind::Lib)
+        .map(|entry| entry.name.replace('-', "_"))
+        .collect()
+}
+
 /// Runs the `leaked_dependency_type` `semver-hazard` sub-case over every
 /// crate in `workspace` (see the module docs), plus — additively, reusing
 /// the exact same per-candidate type resolution rather than a second,
@@ -810,7 +824,7 @@ pub fn analyze_workspace(
     workspace: &Workspace,
     internal_crates: &[String],
 ) -> Result<DeepApiSurfaceReport, ApiSurfaceDeepError> {
-    let internal_crates: HashSet<&str> = internal_crates.iter().map(String::as_str).collect();
+    let internal_crates = library_names(workspace, internal_crates);
     let ctx = DeepContext::load(&workspace.root).map_err(ApiSurfaceDeepError::Deep)?;
     let db = ctx.raw_database();
     let sema = Semantics::new(db);
@@ -863,9 +877,7 @@ pub fn analyze_workspace(
                         report.findings.extend(
                             leaks
                                 .iter()
-                                .filter(|(_, leak)| {
-                                    internal_crates.contains(leak.defining_crate.as_str())
-                                })
+                                .filter(|(_, leak)| internal_crates.contains(&leak.defining_crate))
                                 .map(|(site, leak)| internal_leak_finding(candidate, site, leak)),
                         );
                     }
@@ -1026,6 +1038,38 @@ mod tests {
                 .any(|f| f.location.item_path == "process"),
             "internal-leak must not suppress the existing semver-hazard finding"
         );
+    }
+
+    /// `internal_crates` names packages, while a type's defining crate is known
+    /// by its library name: a hyphenated package and one with a custom
+    /// `[lib] name` must both match.
+    #[test]
+    fn internal_crates_match_packages_whose_library_name_differs() {
+        let dir = TempDir::new("api-surface-deep-internal-leak-lib-name");
+        write_crate(&dir, "app-core", &[], "pub struct State;\n");
+        write_crate(&dir, "storage", &[], "pub struct Row;\n");
+        let manifest = dir.join("storage/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text + "\n[lib]\nname = \"store_impl\"\n").unwrap();
+        write_crate(
+            &dir,
+            "api",
+            &[("app-core", "../app-core"), ("storage", "../storage")],
+            "pub fn state() -> app_core::State {\n    app_core::State\n}\n\npub fn row() -> store_impl::Row {\n    store_impl::Row\n}\n",
+        );
+        write_workspace_manifest(&dir, &["api", "app-core", "storage"]);
+
+        let workspace = crate::ingest::load(Some(&dir.join("Cargo.toml"))).unwrap();
+        let report =
+            analyze_workspace(&workspace, &["app-core".to_string(), "storage".to_string()])
+                .unwrap();
+
+        let mut flagged: Vec<&str> = internal_leak_findings(&report)
+            .iter()
+            .map(|f| f.location.item_path.as_str())
+            .collect();
+        flagged.sort_unstable();
+        assert_eq!(flagged, ["row", "state"]);
     }
 
     /// (c) The same leak, but `internal_crates` names a crate *other* than

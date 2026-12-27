@@ -33,6 +33,7 @@ versions were published on crates.io.
 - **dupes, map:** out-of-line `#[cfg(test)] mod` files are treated as test code like inline `#[cfg(test)]` modules.
 - **explain:** `--why-live` finds a function in a file module by its full path (`my_crate::parser::parse`, `crate::parser::parse`); it used to report that no such function exists.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
+- **internal-leak:** crates in `internal_crates` with a hyphen in their name or a custom `[lib] name` are matched; they were accepted but never reported.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.
 - **mutation-survivor:** `--mutants-json` also reads reports whose mutants have no `name`, and a survivor in a file that no longer exists is listed as an analysis error instead of ending the run with 2.
 - **panic-in-lib, unsafe-surface, unsafe-density, integer-cast-risk, api-surface, hardcoded-secret:** `#[test]` functions, inline `#[cfg(test)]` items and files under `tests/` or `benches/` are excluded consistently across security rules; for `panic-in-lib` and `api-surface` the same holds for `examples/` and `build.rs`.
