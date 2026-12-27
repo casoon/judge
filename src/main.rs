@@ -276,7 +276,7 @@ struct PatternsOptions {
     /// separate, simpler mechanism from `Finding` baselines (see
     /// `judge::pattern_baseline`: pattern candidates never gate, so their
     /// baseline carries no rule revisions, LOC, or score context).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "pattern_baseline")]
     save_pattern_baseline: bool,
     /// Compare pattern candidates against a previously saved pattern
     /// baseline.
@@ -1943,6 +1943,29 @@ fn dup_two(x: i32) -> i32 {
             options.baseline_args.baseline,
             Some(PathBuf::from("saved.json"))
         );
+
+        // Saving skips the comparison, so asking for both is a usage error
+        // instead of a silent pass that also overwrites the baseline.
+        for args in [
+            &["judge", "--baseline", "saved.json", "--save-baseline"][..],
+            &[
+                "judge",
+                "dupes",
+                "--save-baseline",
+                "--baseline",
+                "saved.json",
+            ],
+            &[
+                "judge",
+                "patterns",
+                "--save-pattern-baseline",
+                "--pattern-baseline",
+                "saved.json",
+            ],
+        ] {
+            let error = Cli::try_parse_from(args).expect_err("save and compare must conflict");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
 
         let root_details =
             Cli::try_parse_from(["judge", "--details"]).expect("combined details flag must parse");
