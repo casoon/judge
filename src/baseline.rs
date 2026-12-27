@@ -30,6 +30,11 @@ pub struct BaselineFinding {
     pub evidence_class: EvidenceClass,
     pub origin: Origin,
     pub file: PathBuf,
+    /// Item the finding is anchored to, used to recognise a finding that only
+    /// moved (see [`diff`]). `None` in baselines saved by older judge
+    /// versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +92,7 @@ impl Baseline {
                     evidence_class: finding.evidence_class,
                     origin: finding.origin,
                     file: finding.location.file.clone(),
+                    item_path: Some(finding.location.item_path.clone()),
                 })
                 .collect(),
         }
@@ -381,6 +387,22 @@ where
         .partition(|finding| finding.is_gating())
 }
 
+/// `id` without its position segments (`:3`, `:3:5`, `:0-20`): what is left
+/// identifies the finding independently of where in the file it sits. An id
+/// that names its subject instead of a position (a dependency, an advisory, a
+/// boundary) is returned unchanged.
+fn position_free_id(id: &str) -> String {
+    let is_position = |segment: &str| {
+        segment
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    id.split(':')
+        .filter(|segment| !is_position(segment))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
 /// Compares `current` findings against a recorded project state; the
 /// comparison is wholly artifact-based.
 pub fn diff(current: &[Finding], baseline: &Baseline) -> Delta {
@@ -409,24 +431,40 @@ pub fn diff(current: &[Finding], baseline: &Baseline) -> Delta {
     }
 
     let current_ids: HashSet<&str> = current.iter().map(|f| f.id.as_str()).collect();
-    let mut unmatched_baseline: HashMap<(&str, &Path), Vec<&BaselineFinding>> = HashMap::new();
+    let mut unmatched_baseline: HashMap<(&Path, String), Vec<&BaselineFinding>> = HashMap::new();
     for finding in baseline
         .findings
         .iter()
         .filter(|finding| !current_ids.contains(finding.id.as_str()))
     {
         unmatched_baseline
-            .entry((finding.rule.as_str(), finding.file.as_path()))
+            .entry((
+                finding.file.as_path(),
+                position_free_id(finding.id.as_str()),
+            ))
             .or_default()
             .push(finding);
     }
 
-    // Pair the leftovers per (rule, file), position-insensitively: as many
-    // current findings as the baseline still holds for that rule and file
-    // count as unchanged (moved); only the surplus is new.
+    // Pair the leftovers that differ in nothing but their position: same file,
+    // same id apart from line/column/token range (which includes the rule),
+    // same item. Those moved; everything else is new. A baseline without item
+    // paths pairs on the id alone.
     for finding in unmatched_current {
-        let key = (finding.rule.as_str(), finding.location.file.as_path());
-        match unmatched_baseline.get_mut(&key).and_then(Vec::pop) {
+        let key = (
+            finding.location.file.as_path(),
+            position_free_id(finding.id.as_str()),
+        );
+        let moved_from = unmatched_baseline.get_mut(&key).and_then(|left| {
+            let index = left.iter().rposition(|previous| {
+                previous
+                    .item_path
+                    .as_ref()
+                    .is_none_or(|item| *item == finding.location.item_path)
+            })?;
+            Some(left.remove(index))
+        });
+        match moved_from {
             Some(previous) if previous.severity == finding.severity => unchanged_count += 1,
             Some(previous) => severity_changed.push(SeverityChange {
                 before: previous.clone(),
@@ -435,14 +473,15 @@ pub fn diff(current: &[Finding], baseline: &Baseline) -> Delta {
             None => introduced.push(finding.clone()),
         }
     }
+    let resolved_ids: HashSet<&str> = unmatched_baseline
+        .values()
+        .flatten()
+        .map(|finding| finding.id.as_str())
+        .collect();
     let resolved: Vec<BaselineFinding> = baseline
         .findings
         .iter()
-        .filter(|finding| {
-            unmatched_baseline
-                .get(&(finding.rule.as_str(), finding.file.as_path()))
-                .is_some_and(|left| left.iter().any(|candidate| candidate.id == finding.id))
-        })
+        .filter(|finding| resolved_ids.contains(finding.id.as_str()))
         .cloned()
         .collect();
 
@@ -551,6 +590,61 @@ mod tests {
         assert!(delta.introduced.is_empty());
         assert!(delta.resolved.is_empty());
         assert_eq!(delta.unchanged_count, 1);
+    }
+
+    /// Regression: ids on `Cargo.toml` name their subject, not a position. A
+    /// fixed finding must not hide a new one of the same rule and file.
+    #[test]
+    fn a_different_finding_of_the_same_rule_and_file_is_introduced() {
+        let baseline = baseline_with(&[finding(
+            "crate-boundary-violation:ui-no-db:ui -> db",
+            "ui/Cargo.toml",
+        )]);
+        let current = finding(
+            "crate-boundary-violation:ui-no-net:ui -> net",
+            "ui/Cargo.toml",
+        );
+
+        let delta = diff(&[current], &baseline);
+
+        assert_eq!(delta.introduced.len(), 1);
+        assert_eq!(delta.resolved.len(), 1);
+        assert_eq!(delta.unchanged_count, 0);
+        assert_eq!(delta.verdict(), Verdict::Fail);
+    }
+
+    #[test]
+    fn a_finding_in_another_item_of_the_same_file_is_introduced() {
+        let baseline = baseline_with(&[finding("swallowed-result:src/a.rs:3:5", "src/a.rs")]);
+        let mut current = finding("swallowed-result:src/a.rs:9:5", "src/a.rs");
+        current.location.item_path = "g".to_string();
+
+        let delta = diff(&[current.clone()], &baseline);
+        assert_eq!(delta.introduced.len(), 1);
+        assert_eq!(delta.resolved.len(), 1);
+
+        // A baseline saved before item paths were recorded cannot tell.
+        let mut old = baseline;
+        old.findings[0].item_path = None;
+        assert_eq!(diff(&[current], &old).unchanged_count, 1);
+    }
+
+    #[test]
+    fn position_free_ids_drop_positions_only() {
+        for (id, expected) in [
+            ("swallowed-result:src/a.rs:3:5", "swallowed-result:src/a.rs"),
+            (
+                "duplicate-code:src/a.rs:f:0-20",
+                "duplicate-code:src/a.rs:f",
+            ),
+            ("yanked-dependency:foo:1.2.3", "yanked-dependency:foo:1.2.3"),
+            (
+                "known-vulnerability:foo:RUSTSEC-2024-0001",
+                "known-vulnerability:foo:RUSTSEC-2024-0001",
+            ),
+        ] {
+            assert_eq!(position_free_id(id), expected);
+        }
     }
 
     #[test]

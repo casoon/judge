@@ -25,6 +25,11 @@ advisory findings are listed separately and have no verdict effect. The
 [baseline compare example](../../../showcase/baseline-compare/) shows a real run: judge 0.8.0
 compared with a baseline saved right after its own source reorganisation.
 
+A finding that only moved within its file, because code above it changed, stays `unchanged`: judge
+matches it by rule, file and item. A finding in another function, dependency or boundary is
+`introduced`, even when a finding of the same rule and file was fixed at the same time. Renaming
+the function that contains a finding reports it as resolved and introduced.
+
 For a pull-request comment, render the delta as Markdown:
 
 ```sh

@@ -14,6 +14,10 @@ versions were published on crates.io.
 - **Pages:** the footer links the matching CASOON service page.
 - **Project site:** examples and the start-page terminal scene show judge 0.8.0 output on its own source tree (theme 0.17.1).
 
+### Fixed
+
+- **Baselines:** a new finding is reported as introduced even when another finding of the same rule and file was fixed in the same change; it used to count as unchanged and pass the verdict. Baselines saved from now on also record the item of each finding (`item_path`). Details: [Compare](https://casoon.github.io/judge/docs/guides/baselines-and-ci/#compare).
+
 ## [0.8.0] - 2026-11-24
 
 ### Added
