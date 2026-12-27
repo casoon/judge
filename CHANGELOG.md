@@ -20,6 +20,7 @@ versions were published on crates.io.
 - **boundaries:** `--config` with a path that does not exist exits with 2 instead of reporting that there is nothing to check.
 - **CLI:** `--save-baseline` together with `--baseline` (and `--save-pattern-baseline` with `--pattern-baseline`) is a usage error; it used to skip the comparison, overwrite the baseline and exit with 0.
 - **Determinism:** `duplicate-code` findings keep the same order in every run, and saving a baseline of an unchanged tree writes an identical file.
+- **dupes:** `--mode strict` no longer crashes on, or compares the wrong text of, a file that starts with a byte order mark or a shebang.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 
 ## [0.8.0] - 2026-11-24

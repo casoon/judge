@@ -190,8 +190,17 @@ pub(crate) fn read_and_parse(path: &Path) -> Result<Rc<ParsedSource>, ParseFailu
 }
 
 fn parse_uncached(path: &Path) -> Result<Rc<ParsedSource>, ParseFailure> {
-    let source = std::fs::read_to_string(path).map_err(ParseFailure::Io)?;
+    let mut source = std::fs::read_to_string(path).map_err(ParseFailure::Io)?;
     let ast = syn::parse_file(&source).map_err(ParseFailure::Syntax)?;
+    // `syn` skips a byte order mark and a shebang before it computes spans.
+    // Drop both here too, so span byte offsets index into `source`. The
+    // newline after a shebang stays, so line numbers are unaffected.
+    let bom_len = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    source.drain(..bom_len + ast.shebang.as_ref().map_or(0, String::len));
     Ok(Rc::new(ParsedSource { source, ast }))
 }
 
@@ -199,6 +208,31 @@ fn parse_uncached(path: &Path) -> Result<Rc<ParsedSource>, ParseFailure> {
 mod tests {
     use super::*;
     use crate::test_util::TempDir;
+
+    #[test]
+    fn span_offsets_index_into_the_source_after_a_bom_or_shebang() {
+        use syn::spanned::Spanned;
+
+        let dir = TempDir::new("parse-offsets");
+        let path = dir.join("lib.rs");
+        for prefix in [
+            "",
+            "\u{feff}",
+            "#!/usr/bin/env rust\n",
+            "\u{feff}#!/bin/x\n",
+        ] {
+            std::fs::write(
+                &path,
+                format!("{prefix}fn f() -> &'static str {{ \"ü\" }}\n"),
+            )
+            .unwrap();
+            let Ok(parsed) = read_and_parse(&path) else {
+                panic!("{prefix:?} must parse");
+            };
+            let range = parsed.ast.items[0].span().byte_range();
+            assert_eq!(&parsed.source[range], "fn f() -> &'static str { \"ü\" }");
+        }
+    }
 
     #[test]
     fn a_session_parses_each_file_once_and_records_failures() {
