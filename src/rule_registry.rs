@@ -881,7 +881,7 @@ pub fn can_cancel(status: &OrderStatus, refund_issued: bool) -> bool {
         id: "unsafe-surface",
         evidence_class: EvidenceClass::DerivedFact,
         preconditions: "Always evaluated (Fast Tier; part of bare `cargo judge`, `audit`, and `health`).",
-        exclusions: "Scoped to `unsafe { .. }` expression blocks only — `unsafe fn`/`unsafe impl`/`unsafe trait` declarations are out of scope (a different existing convention: a `# Safety` doc section). The adjacency check for a `// SAFETY:` comment is a line-range heuristic (immediately preceding line, or the first inner line of the block) over `crate::rules::slop_text`'s raw-source-text comment scan, not a semantic link between the comment and the block — a `SAFETY:` comment placed elsewhere (e.g. at the top of the enclosing function) is not credited.",
+        exclusions: "Scoped to `unsafe { .. }` expression blocks only — `unsafe fn`/`unsafe impl`/`unsafe trait` declarations are out of scope (a different existing convention: a `# Safety` doc section). The adjacency check for a `// SAFETY:` comment is a line-range heuristic (the comment ending on the immediately preceding line, where a run of `//` lines counts as one comment, or the first inner line of the block) over `crate::rules::slop_text`'s raw-source-text comment scan, not a semantic link between the comment and the block — a `SAFETY:` comment placed elsewhere (e.g. at the top of the enclosing function) is not credited.",
         allowed_wording: "State only that no `SAFETY:` comment was found adjacent to this unsafe block — never that the code is 'unsound' or 'a vulnerability'.",
         verdict_effect: VerdictEffect::Gating,
         example: Some(RuleExample {

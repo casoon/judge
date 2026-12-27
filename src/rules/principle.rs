@@ -63,7 +63,7 @@ use crate::rules::boundaries::{
 };
 use crate::rules::complexity::WorkspaceComplexity;
 use crate::rules::pattern::{CodeScope, Contraindication, Evidence, EvidenceLocation};
-use crate::rules::slop_text::{CommentSpan, extract_comments};
+use crate::rules::slop_text::{CommentSpan, extract_comments, has_adjacent_safety_comment};
 
 /// Cyclomatic-complexity threshold `functional_core_imperative_shell_candidates`
 /// uses as "non-trivial branching" (signal 2). Chosen to mean more than a
@@ -3157,24 +3157,6 @@ struct SafetyWrapperSite {
     qualified_name: String,
     location: EvidenceLocation,
     line: usize,
-}
-
-/// Whether any comment in `comments` containing the literal substring
-/// `SAFETY:` sits immediately adjacent to an unsafe block starting at
-/// `unsafe_start_line` — the exact adjacency rule `crate::rules::security`'s
-/// `unsafe-surface` rule uses for its own private `has_adjacent_safety_
-/// comment` helper. Duplicated here rather than imported: that helper is
-/// private to `security.rs`, and this module must not modify `security.rs`
-/// (see [`unsafe_containment_candidates`]'s doc comment for why this
-/// detector is independent of `unsafe-surface`/`unsafe-density` in the first
-/// place).
-fn has_adjacent_safety_comment(comments: &[CommentSpan], unsafe_start_line: usize) -> bool {
-    comments.iter().any(|comment| {
-        comment.text.contains("SAFETY:")
-            && (comment.end_line + 1 == unsafe_start_line
-                || comment.start_line == unsafe_start_line
-                || comment.start_line == unsafe_start_line + 1)
-    })
 }
 
 /// Finds the first `unsafe { .. }` block in a visited body with an adjacent

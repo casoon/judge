@@ -23,6 +23,7 @@ versions were published on crates.io.
 - **dupes:** `--mode strict` no longer crashes on, or compares the wrong text of, a file that starts with a byte order mark or a shebang.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.
+- **unsafe-surface:** a `// SAFETY:` comment that wraps over several lines is recognized, and `/*` or `//` inside a string literal no longer hides or invents comments (also for the comment rules and `swallowed-result`).
 
 ## [0.8.0] - 2026-11-24
 

@@ -83,7 +83,7 @@ use crate::rules::api_surface::{build_finding, has_doc_comment};
 pub const SWALLOWED_RESULT_RULE: &str = "swallowed-result";
 /// Bump when the swallowed-result rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const SWALLOWED_RESULT_RULE_REVISION: u32 = 2;
+pub const SWALLOWED_RESULT_RULE_REVISION: u32 = 3;
 
 /// Rule id for an empty `Err(_)`/`Err(..)` match arm, or an `if let Err(_) =
 /// ... { }` with no `else` (see todo.md §G1).
@@ -134,17 +134,17 @@ pub const IGNORED_TEST_ACCUMULATION_RULE_REVISION: u32 = 1;
 /// Rule id for a phrase leaking AI-assistant framing into a plain comment
 /// (see todo.md §G3). Implemented in `crate::rules::slop_text`.
 pub const CONVERSATIONAL_ARTIFACT_RULE: &str = "conversational-artifact";
-pub const CONVERSATIONAL_ARTIFACT_RULE_REVISION: u32 = 2;
+pub const CONVERSATIONAL_ARTIFACT_RULE_REVISION: u32 = 3;
 
 /// Rule id for a comment that only paraphrases the code line it precedes
 /// (see todo.md §G3). Implemented in `crate::rules::slop_text`.
 pub const RESTATING_COMMENT_RULE: &str = "restating-comment";
-pub const RESTATING_COMMENT_RULE_REVISION: u32 = 1;
+pub const RESTATING_COMMENT_RULE_REVISION: u32 = 2;
 
 /// Rule id for a `// Step N:` comment chain of three or more (see todo.md
 /// §G3). Implemented in `crate::rules::slop_text`.
 pub const STEP_COMMENT_INFLATION_RULE: &str = "step-comment-inflation";
-pub const STEP_COMMENT_INFLATION_RULE_REVISION: u32 = 1;
+pub const STEP_COMMENT_INFLATION_RULE_REVISION: u32 = 2;
 
 /// Rule id for an identifier that is exactly a generic placeholder word
 /// (`data`, `temp`, `handler`, ...), see todo.md §G3.

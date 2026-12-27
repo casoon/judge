@@ -194,7 +194,7 @@ use crate::functions::{
     walk_functions,
 };
 use crate::ingest::SourceFile;
-use crate::rules::slop_text::{CommentSpan, extract_comments};
+use crate::rules::slop_text::{CommentSpan, extract_comments, has_adjacent_safety_comment};
 
 /// Rule id for an `unsafe { .. }` expression block with no `// SAFETY:`
 /// comment found adjacent to it (see todo.md §F). Scoped to `unsafe`
@@ -204,7 +204,7 @@ use crate::rules::slop_text::{CommentSpan, extract_comments};
 pub const UNSAFE_SURFACE_RULE: &str = "unsafe-surface";
 /// Bump when the unsafe-surface rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const UNSAFE_SURFACE_RULE_REVISION: u32 = 1;
+pub const UNSAFE_SURFACE_RULE_REVISION: u32 = 2;
 
 /// Rule id for a whole file's `unsafe`-block density/size (see todo.md §3.C
 /// "`unsafe`-Blockdichte/-Größe", module doc "`unsafe-density` scope"). A
@@ -451,22 +451,6 @@ pub fn analyze_workspace<'a>(
         }
     }
     report
-}
-
-/// Whether any comment in `comments` containing the literal substring
-/// `SAFETY:` sits immediately adjacent to an unsafe block starting at
-/// `unsafe_start_line`: either its line range ends on the line directly
-/// before the block (`// SAFETY: ...` on its own line above `unsafe {`), or
-/// it starts on the same line as the `unsafe` keyword or the line right
-/// after it (a comment on the `unsafe {` line itself, or as the first line
-/// inside the block).
-fn has_adjacent_safety_comment(comments: &[CommentSpan], unsafe_start_line: usize) -> bool {
-    comments.iter().any(|comment| {
-        comment.text.contains("SAFETY:")
-            && (comment.end_line + 1 == unsafe_start_line
-                || comment.start_line == unsafe_start_line
-                || comment.start_line == unsafe_start_line + 1)
-    })
 }
 
 /// Whether `ty`'s written name is one of [`RISKY_CAST_TARGETS`].
@@ -1338,6 +1322,28 @@ mod tests {
         let findings = findings_for(
             "fn f() {\n    // SAFETY: caller guarantees the pointer is valid\n    unsafe {\n        std::hint::unreachable_unchecked();\n    }\n}\n",
             "security-unsafe-preceding-comment",
+        );
+        assert!(rule_findings(&findings, UNSAFE_SURFACE_RULE).is_empty());
+    }
+
+    #[test]
+    fn a_safety_comment_may_wrap_over_several_lines() {
+        let source = |gap: &str| {
+            format!(
+                "fn f() {{\n    // SAFETY: the caller guarantees that the pointer\n    // is valid.\n{gap}    unsafe {{\n        std::hint::unreachable_unchecked();\n    }}\n}}\n"
+            )
+        };
+        let wrapped = findings_for(&source(""), "unsafe-wrapped-safety");
+        assert!(rule_findings(&wrapped, UNSAFE_SURFACE_RULE).is_empty());
+        let detached = findings_for(&source("    g();\n"), "unsafe-detached-safety");
+        assert_eq!(rule_findings(&detached, UNSAFE_SURFACE_RULE).len(), 1);
+    }
+
+    #[test]
+    fn a_comment_marker_in_a_multi_line_string_does_not_hide_a_safety_comment() {
+        let findings = findings_for(
+            "const IGNORE: &str = \"\ntarget/*\n\";\nfn f() {\n    // SAFETY: never called\n    unsafe { std::hint::unreachable_unchecked() }\n}\n",
+            "unsafe-string-marker",
         );
         assert!(rule_findings(&findings, UNSAFE_SURFACE_RULE).is_empty());
     }
