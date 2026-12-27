@@ -77,7 +77,9 @@
 //! for the two common spacing variants (`feature = "x"`/`feature="x"`), not
 //! a `syn`/token-tree parse of the `cfg` predicate: both attribute and macro
 //! forms use identical text for the part this rule cares about, so a full
-//! parse would add complexity without changing what's detected.
+//! parse would add complexity without changing what's detected. A target's
+//! `required-features` entry and a `CARGO_FEATURE_*` variable read by a build
+//! script count as references too.
 //!
 //! Two features are always out of scope, not just filtered by evidence: the
 //! well-known `default` (its entire purpose is enabling *other* features, so
@@ -155,35 +157,35 @@ use crate::ingest::{CrateInfo, DependencyKind, Workspace};
 /// Rule id used for misplaced-dependency-kind findings (see todo.md §3.B).
 pub const MISPLACED_DEPENDENCY_KIND_RULE: &str = "misplaced-dependency-kind";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const MISPLACED_DEPENDENCY_KIND_RULE_REVISION: u32 = 1;
+pub const MISPLACED_DEPENDENCY_KIND_RULE_REVISION: u32 = 2;
 
 /// Rule id used for unused-dev-dependency findings (see todo.md §B).
 pub const UNUSED_DEV_DEPENDENCY_RULE: &str = "unused-dev-dependency";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const UNUSED_DEV_DEPENDENCY_RULE_REVISION: u32 = 1;
+pub const UNUSED_DEV_DEPENDENCY_RULE_REVISION: u32 = 2;
 
 /// Rule id used for heavy-dependency findings (see todo.md §B).
 pub const HEAVY_DEPENDENCY_RULE: &str = "heavy-dependency";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const HEAVY_DEPENDENCY_RULE_REVISION: u32 = 1;
+pub const HEAVY_DEPENDENCY_RULE_REVISION: u32 = 2;
 
 /// Rule id used for unused-feature-flag findings (see todo.md §B, module
 /// docs "Feature-only evidence").
 pub const UNUSED_FEATURE_FLAG_RULE: &str = "unused-feature-flag";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const UNUSED_FEATURE_FLAG_RULE_REVISION: u32 = 1;
+pub const UNUSED_FEATURE_FLAG_RULE_REVISION: u32 = 2;
 
 /// Rule id used for default-features-unused findings (see todo.md §B, module
 /// docs "Feature-only evidence").
 pub const DEFAULT_FEATURES_UNUSED_RULE: &str = "default-features-unused";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const DEFAULT_FEATURES_UNUSED_RULE_REVISION: u32 = 1;
+pub const DEFAULT_FEATURES_UNUSED_RULE_REVISION: u32 = 2;
 
 /// Rule id used for unused-feature findings (see todo.md §A, module docs
 /// "`unused-feature`").
 pub const UNUSED_FEATURE_RULE: &str = "unused-feature";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const UNUSED_FEATURE_RULE_REVISION: u32 = 1;
+pub const UNUSED_FEATURE_RULE_REVISION: u32 = 2;
 
 /// Rule id used for unused-dependency findings — imports rustc's stable
 /// `unused_crate_dependencies` lint (see module docs "Importing rustc's
@@ -396,7 +398,9 @@ pub fn analyze_workspace(workspace: &Workspace) -> WorkspaceDeps {
 
         if let Some(manifest) = &manifest {
             for feature_name in declared_features_without_implications(manifest) {
-                if !feature_is_referenced(krate, &feature_name) {
+                if !feature_is_required_by_a_target(manifest, &feature_name)
+                    && !feature_is_referenced(krate, &feature_name)
+                {
                     findings.push(unused_feature_finding(krate, &feature_name));
                 }
             }
@@ -632,6 +636,57 @@ impl<'ast> Visit<'ast> for WhySiteCollector<'_> {
             self.record(&first.ident);
         }
         visit::visit_path(self, node);
+    }
+
+    fn visit_item_extern_crate(&mut self, node: &'ast syn::ItemExternCrate) {
+        self.record(&node.ident);
+        visit::visit_item_extern_crate(self, node);
+    }
+
+    fn visit_token_stream(&mut self, node: &'ast proc_macro2::TokenStream) {
+        walk_token_paths(node, &mut |first, _| self.record(first));
+    }
+}
+
+/// Calls `record` with the first and, if present, second segment of every path
+/// in raw tokens, which `syn` leaves unparsed: macro arguments
+/// (`println!("{}", dep::x())`) and attribute arguments
+/// (`#[derive(dep::Trait)]`). A string value names a path as well
+/// (`#[serde(with = "dep")]`), except in `feature = "dep"`, which names a
+/// feature.
+fn walk_token_paths(
+    tokens: &proc_macro2::TokenStream,
+    record: &mut dyn FnMut(&proc_macro2::Ident, Option<&proc_macro2::Ident>),
+) {
+    use proc_macro2::TokenTree;
+
+    let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    let is_punct = |index: usize, expected: char| matches!(trees.get(index), Some(TokenTree::Punct(punct)) if punct.as_char() == expected);
+    for (index, tree) in trees.iter().enumerate() {
+        match tree {
+            TokenTree::Group(group) => walk_token_paths(&group.stream(), record),
+            TokenTree::Ident(first) if is_punct(index + 1, ':') && is_punct(index + 2, ':') => {
+                let second = match trees.get(index + 3) {
+                    Some(TokenTree::Ident(second)) => Some(second),
+                    _ => None,
+                };
+                record(first, second);
+            }
+            TokenTree::Literal(literal) if index >= 2 && is_punct(index - 1, '=') => {
+                if matches!(&trees[index - 2], TokenTree::Ident(name) if name == "feature") {
+                    continue;
+                }
+                let path = syn::parse2::<syn::LitStr>(TokenTree::from(literal.clone()).into())
+                    .and_then(|text| text.parse::<syn::Path>());
+                if let Ok(path) = path {
+                    let mut segments = path.segments.iter().map(|segment| &segment.ident);
+                    if let Some(first) = segments.next() {
+                        record(first, segments.next());
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -945,22 +1000,42 @@ fn declared_features_without_implications(manifest: &toml::Value) -> Vec<String>
         .collect()
 }
 
+/// Whether a target of `manifest` lists `feature_name` in its
+/// `required-features`: the feature decides whether that target is built.
+fn feature_is_required_by_a_target(manifest: &toml::Value, feature_name: &str) -> bool {
+    ["bin", "example", "test", "bench"]
+        .iter()
+        .filter_map(|kind| manifest.get(kind)?.as_array())
+        .flatten()
+        .filter_map(|target| target.get("required-features")?.as_array())
+        .flatten()
+        .any(|feature| feature.as_str() == Some(feature_name))
+}
+
 /// Whether any of `krate`'s own authored source files textually references
 /// `feature_name` the way `#[cfg(feature = "...")]`/`#[cfg_attr(...,
-/// feature = "...")]`/`cfg!(feature = "...")` all write it — see module docs
+/// feature = "...")]`/`cfg!(feature = "...")` all write it, or as the
+/// `CARGO_FEATURE_*` variable a build script reads — see module docs
 /// `unused-feature` for why this is a substring scan, not a `syn` parse.
 /// Generated files are skipped, matching this module's other rules'
 /// `Authored`-only usage scanning.
 fn feature_is_referenced(krate: &CrateInfo, feature_name: &str) -> bool {
     let spaced = format!("feature = \"{feature_name}\"");
     let tight = format!("feature=\"{feature_name}\"");
+    let variable = format!(
+        "\"CARGO_FEATURE_{}\"",
+        feature_name.to_uppercase().replace('-', "_")
+    );
     krate
         .source_files
         .iter()
         .filter(|file| file.kind.is_locally_reportable())
         .any(|file| {
-            std::fs::read_to_string(&file.path)
-                .is_ok_and(|text| text.contains(&spaced) || text.contains(&tight))
+            std::fs::read_to_string(&file.path).is_ok_and(|text| {
+                [&spaced, &tight, &variable]
+                    .iter()
+                    .any(|needle| text.contains(needle.as_str()))
+            })
         })
 }
 
@@ -1555,6 +1630,16 @@ impl<'ast> Visit<'ast> for DepItemCollector<'_> {
         }
         visit::visit_path(self, node);
     }
+
+    fn visit_token_stream(&mut self, node: &'ast proc_macro2::TokenStream) {
+        walk_token_paths(node, &mut |first, second| {
+            if let Some(item) = second
+                && first == self.target
+            {
+                self.items.insert(item.to_string());
+            }
+        });
+    }
 }
 
 /// Builds the `code_identifier -> domains observed` map for one crate, by
@@ -1624,7 +1709,8 @@ fn collect_crate_usage(
 
 /// Parses `path` and collects two identifier sets from a single parse: the
 /// first-segment identifier of every referenced path — `use` trees,
-/// expression paths, type paths, and macro-invocation paths — that isn't
+/// expression paths, type paths, macro-invocation paths, and paths in macro
+/// and attribute arguments ([`walk_token_paths`]) — that isn't
 /// `self`/`super`/`crate`/`Self` (each such identifier is a candidate
 /// reference to an external crate's `code_identifier`); and the same, scoped
 /// to identifiers referenced only inside `#[cfg(test)]`-attributed modules
@@ -1710,6 +1796,15 @@ impl<'ast> Visit<'ast> for PathIdentCollector {
             self.record(&first.ident.to_string());
         }
         visit::visit_path(self, node);
+    }
+
+    fn visit_item_extern_crate(&mut self, node: &'ast syn::ItemExternCrate) {
+        self.record(&node.ident.to_string());
+        visit::visit_item_extern_crate(self, node);
+    }
+
+    fn visit_token_stream(&mut self, node: &'ast proc_macro2::TokenStream) {
+        walk_token_paths(node, &mut |first, _| self.record(&first.to_string()));
     }
 }
 
@@ -2191,6 +2286,45 @@ repository = "https://example.com/depcrate"
             report.graph_paths.get("fixture"),
             Some(&vec!["depcrate".to_string()])
         );
+    }
+
+    #[test]
+    fn usage_in_attribute_and_macro_arguments_counts() {
+        for (index, (source, used)) in [
+            ("#[derive(depcrate::Thing)]\npub struct S;\n", true),
+            ("#[serde(with = \"depcrate\")]\npub struct S;\n", true),
+            ("pub fn f() { println!(\"{}\", depcrate::noop()); }\n", true),
+            ("extern crate depcrate;\n", true),
+            ("#[cfg(feature = \"depcrate\")]\npub struct S;\n", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = TempDir::new(&format!("deps-token-usage-{index}"));
+            let manifest = write_fixture(
+                &dir,
+                "[dependencies]",
+                "depcrate",
+                None,
+                &["extra"],
+                &[("src/lib.rs", source)],
+            );
+            let workspace = crate::ingest::load(Some(&manifest)).unwrap();
+
+            let report = analyze_workspace(&workspace);
+            let unused = report
+                .findings
+                .iter()
+                .any(|f| f.rule == UNUSED_FEATURE_FLAG_RULE);
+            assert_eq!(unused, !used, "{source}");
+
+            let why = why(&workspace, "depcrate");
+            assert_eq!(
+                why.declared_by[0].usages.len(),
+                usize::from(used),
+                "{source}"
+            );
+        }
     }
 
     #[test]
@@ -2872,6 +3006,35 @@ warning: `fixture` (manifest) generated 2 warnings
                 .findings
                 .iter()
                 .any(|f| f.rule == UNUSED_FEATURE_RULE)
+        );
+    }
+
+    #[test]
+    fn unused_feature_does_not_fire_for_required_features_or_a_build_script_variable() {
+        let dir = TempDir::new("deps-unused-feature-required");
+        let manifest = write_crate_with_features(
+            &dir,
+            "[features]\ncli = []\nvendored-lib = []\n\n[[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\nrequired-features = [\"cli\"]\n",
+            &[
+                ("src/lib.rs", "pub fn hello() {}\n"),
+                ("src/tool.rs", "fn main() {}\n"),
+                (
+                    "build.rs",
+                    "fn main() {\n    let _vendored = std::env::var_os(\"CARGO_FEATURE_VENDORED_LIB\");\n}\n",
+                ),
+            ],
+        );
+
+        let workspace = crate::ingest::load(Some(&manifest)).unwrap();
+        let report = analyze_workspace(&workspace);
+
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.rule == UNUSED_FEATURE_RULE),
+            "unexpected findings: {:?}",
+            report.findings
         );
     }
 

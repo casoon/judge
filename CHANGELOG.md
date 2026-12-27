@@ -19,6 +19,7 @@ versions were published on crates.io.
 - **Baselines:** a new finding is reported as introduced even when another finding of the same rule and file was fixed in the same change; it used to count as unchanged and pass the verdict. Baselines saved from now on also record the item of each finding (`item_path`). Details: [Compare](https://casoon.github.io/judge/docs/guides/baselines-and-ci/#compare).
 - **boundaries:** `--config` with a path that does not exist exits with 2 instead of reporting that there is nothing to check.
 - **CLI:** `--save-baseline` together with `--baseline` (and `--save-pattern-baseline` with `--pattern-baseline`) is a usage error; it used to skip the comparison, overwrite the baseline and exit with 0.
+- **deps:** a dependency used only in macro or attribute arguments (`#[derive(serde::Serialize)]`, `#[serde(with = "…")]`, `println!("{}", dep::x())`) or through `extern crate` counts as used, also in `deps --why`; a feature named in `required-features` or read as `CARGO_FEATURE_*` no longer counts as unused.
 - **Determinism:** `duplicate-code` findings keep the same order in every run, and saving a baseline of an unchanged tree writes an identical file.
 - **dupes:** `--mode strict` no longer crashes on, or compares the wrong text of, a file that starts with a byte order mark or a shebang.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
@@ -27,6 +28,7 @@ versions were published on crates.io.
 - **unlinked-file:** a module next to a target root (`mod common;` in `tests/it.rs`, `mod args;` in `src/bin/tool.rs`) is resolved instead of reported.
 - **unsafe-surface:** a `// SAFETY:` comment that wraps over several lines is recognized, and `/*` or `//` inside a string literal no longer hides or invents comments (also for the comment rules and `swallowed-result`).
 - **Workspace scan:** files of a nested package with its own `Cargo.toml`, such as an excluded `fuzz/` directory, are no longer attributed to the enclosing crate.
+- **workspace-dep-drift:** several requirements for one dependency within a single crate are no longer reported as drift.
 
 ## [0.8.0] - 2026-11-24
 

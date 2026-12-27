@@ -38,7 +38,7 @@ pub const MSRV_DRIFT_RULE_REVISION: u32 = 1;
 /// for the same dependency (see todo.md §3.B).
 pub const WORKSPACE_DEP_DRIFT_RULE: &str = "workspace-dep-drift";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const WORKSPACE_DEP_DRIFT_RULE_REVISION: u32 = 1;
+pub const WORKSPACE_DEP_DRIFT_RULE_REVISION: u32 = 2;
 
 #[derive(Debug)]
 pub enum DepGraphError {
@@ -374,7 +374,7 @@ fn workspace_dep_drift(metadata: &Metadata, workspace_root: &Path) -> Vec<Findin
     let manifest_path = workspace_root.join("Cargo.toml");
     let member_ids: HashSet<&PackageId> = metadata.workspace_members.iter().collect();
 
-    let mut by_dep: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut by_dep: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     for package in &metadata.packages {
         if !member_ids.contains(&package.id) {
             continue;
@@ -386,22 +386,24 @@ fn workspace_dep_drift(metadata: &Metadata, workspace_root: &Path) -> Vec<Findin
             by_dep
                 .entry(dep.name.clone())
                 .or_default()
-                .push((package.name.clone(), dep.req.to_string()));
+                .entry(package.name.to_string())
+                .or_default()
+                .insert(dep.req.to_string());
         }
     }
 
     let mut findings = Vec::new();
-    for (dep_name, mut entries) in by_dep {
-        entries.sort();
-        entries.dedup();
-        let distinct_requirements: HashSet<&str> =
-            entries.iter().map(|(_, req)| req.as_str()).collect();
+    for (dep_name, by_member) in by_dep {
+        // One member may declare several requirements itself (e.g. per kind or
+        // target); only a difference *between* members is drift.
+        let distinct_requirements: BTreeSet<&BTreeSet<String>> = by_member.values().collect();
         if distinct_requirements.len() < 2 {
             continue;
         }
 
-        let requirements: Vec<serde_json::Value> = entries
+        let requirements: Vec<serde_json::Value> = by_member
             .iter()
+            .flat_map(|(member, reqs)| reqs.iter().map(move |req| (member, req)))
             .map(|(member, req)| serde_json::json!({"member": member, "requirement": req}))
             .collect();
 
@@ -738,6 +740,24 @@ edition = "2021"
             .as_array()
             .unwrap();
         assert_eq!(requirements.len(), 2);
+    }
+
+    #[test]
+    fn several_requirements_within_one_member_are_not_drift() {
+        let dir = TempDir::new("dep-graph-workspace-dep-drift-one-member");
+        write_workspace_root(&dir, &["a"], "");
+        write_member(
+            &dir,
+            "a",
+            "shared = \"0.1\"\n\n[dev-dependencies]\nshared = \"0.2\"",
+        );
+        let metadata = MetadataCommand::new()
+            .manifest_path(dir.join("Cargo.toml"))
+            .no_deps()
+            .exec()
+            .unwrap();
+
+        assert!(workspace_dep_drift(&metadata, &dir).is_empty());
     }
 
     #[test]
