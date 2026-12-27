@@ -22,6 +22,8 @@ versions were published on crates.io.
 - **deps:** a dependency used only in macro or attribute arguments (`#[derive(serde::Serialize)]`, `#[serde(with = "…")]`, `println!("{}", dep::x())`) or through `extern crate` counts as used, also in `deps --why`; a feature named in `required-features` or read as `CARGO_FEATURE_*` no longer counts as unused.
 - **Determinism:** `duplicate-code` findings keep the same order in every run, and saving a baseline of an unchanged tree writes an identical file.
 - **dupes:** `--mode strict` no longer crashes on, or compares the wrong text of, a file that starts with a byte order mark or a shebang.
+- **dupes:** clones between functions of one name in the same file, such as several `impl From<_>` blocks of one type, are found.
+- **dupes, patterns:** `level = "off"` in `judge.toml` also hides the clone families in `dupes` and the candidates in `patterns`.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.
 - **panic-in-lib, api-surface, hardcoded-secret:** helper files under `tests/` and `benches/` are no longer treated as library code; for `panic-in-lib` and `api-surface` the same holds for `examples/` and `build.rs`.

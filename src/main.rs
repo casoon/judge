@@ -2692,6 +2692,44 @@ fn dup_two(x: i32) -> i32 {
         );
     }
 
+    #[test]
+    fn an_off_rule_is_hidden_from_dupes_and_patterns() {
+        let dir = TempDir::new("off-rule-families");
+        write_n_duplicate_clone_families(&dir, 2);
+        std::fs::write(
+            dir.join("judge.toml"),
+            "[rules.duplicate-code]\nlevel = \"off\"\n\n[rules.boolean-state-cluster]\nlevel = \"off\"\n",
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&run_to_string(
+            &dir,
+            dupes_cli(OutputFormat::Json, false, None),
+        ))
+        .unwrap();
+        assert_eq!(json["refactoring_summary"]["clone_families"], 0, "{json}");
+        let text = run_to_string(&dir, dupes_cli(OutputFormat::Tty, false, None));
+        assert!(text.contains("clone families: 0"), "{text}");
+
+        write_multi_rule_pattern_candidate_fixture_crate(&dir);
+        let text = run_to_string(
+            &dir,
+            cli_with(Command::Patterns(PatternsOptions {
+                format: OutputFormat::Json,
+                clippy_json: None,
+                save_pattern_baseline: false,
+                pattern_baseline: None,
+            })),
+        );
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let candidates = json["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 4, "{json}");
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate["pattern"] != "options_struct")
+        );
+    }
+
     /// (d.3) `--save-pattern-baseline` writes a `PatternBaseline` JSON file
     /// — a separate mechanism from `Finding` baselines (see
     /// `judge::pattern_baseline`) — and `--pattern-baseline` reads it back,

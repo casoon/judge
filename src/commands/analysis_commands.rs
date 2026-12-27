@@ -161,13 +161,22 @@ pub(crate) fn run_dupes(
     let workspace = crate::load_workspace()?;
 
     let source_files = workspace_source_files(&workspace);
-    let report = judge::rules::duplication::analyze_workspace_with_options(
+    let mut report = judge::rules::duplication::analyze_workspace_with_options(
         source_files,
         mode.into(),
         min_tokens,
         include_generated,
         include_tests,
     );
+    // The family views below do not go through the findings, which drop an
+    // `off` rule themselves.
+    if load_judge_toml(&workspace.root)?
+        .rules
+        .levels
+        .is_off(judge::rules::duplication::DUPLICATE_RULE)
+    {
+        report.families.clear();
+    }
     // TTY gets a compact top-5 ranked summary; JSON is the documented "full
     // list" escape hatch for the TTY family trailer below, so it must not
     // truncate — an agent or script consuming `--format json` needs every

@@ -48,6 +48,7 @@
 //! dropped — only the maximal match is worth reporting.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -65,7 +66,7 @@ use crate::ingest::SourceFile;
 pub const DUPLICATE_RULE: &str = "duplicate-code";
 /// Bump when the duplication rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const DUPLICATE_RULE_REVISION: u32 = 3;
+pub const DUPLICATE_RULE_REVISION: u32 = 4;
 
 /// How aggressively two token spans must match to count as duplicates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,11 +305,27 @@ pub struct WorkspaceDuplication {
 
 impl WorkspaceDuplication {
     /// One [`Finding`] per clone-family member (see [`CloneMember::to_finding`]).
+    /// Functions of one name in one file (several `impl From<_> for T`) can
+    /// share a token range; all but the first in source order get a counter
+    /// appended to keep ids unique.
     pub fn to_findings(&self) -> Vec<Finding> {
-        self.families
+        let mut findings: Vec<Finding> = self
+            .families
             .iter()
             .flat_map(|family| family.members.iter().map(CloneMember::to_finding))
-            .collect()
+            .collect();
+        let mut by_line: Vec<usize> = (0..findings.len()).collect();
+        by_line.sort_by_key(|&index| findings[index].location.line);
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for index in by_line {
+            let id = findings[index].id.as_str().to_string();
+            let count = seen.entry(id.clone()).or_default();
+            *count += 1;
+            if *count > 1 {
+                findings[index].id = format!("{id}:{count}").into();
+            }
+        }
+        findings
     }
 
     /// Summarizes the highest-volume clone families without losing the full
@@ -1409,6 +1426,7 @@ fn push_unique(members: &mut Vec<CloneMember>, member: CloneMember) {
         existing.file == member.file
             && existing.qualified_name == member.qualified_name
             && existing.cfg == member.cfg
+            && existing.start_line == member.start_line
             && existing.start_token == member.start_token
             && existing.end_token == member.end_token
     });
@@ -1432,15 +1450,15 @@ fn dedupe_contained_spans(families: &mut [CloneFamily]) {
                 member.file.clone(),
                 member.qualified_name.clone(),
                 &member.cfg,
-                member.start_token,
-                member.end_token,
+                member.start_token..=member.end_token,
+                member.start_line..=member.end_line,
             ));
         }
     }
 
     let mut drop: HashSet<(usize, usize)> = HashSet::new();
-    for (fi_a, mi_a, file_a, name_a, cfg_a, start_a, end_a) in &locations {
-        for (fi_b, mi_b, file_b, name_b, cfg_b, start_b, end_b) in &locations {
+    for (fi_a, mi_a, file_a, name_a, cfg_a, tokens_a, lines_a) in &locations {
+        for (fi_b, mi_b, file_b, name_b, cfg_b, tokens_b, lines_b) in &locations {
             if (fi_a, mi_a) == (fi_b, mi_b)
                 || file_a != file_b
                 || name_a != name_b
@@ -1448,8 +1466,11 @@ fn dedupe_contained_spans(families: &mut [CloneFamily]) {
             {
                 continue;
             }
-            let contained = start_a >= start_b && end_a <= end_b;
-            if contained {
+            // The lines tell same-named functions of one file apart.
+            let contained = |inner: &RangeInclusive<usize>, outer: &RangeInclusive<usize>| {
+                outer.contains(inner.start()) && outer.contains(inner.end())
+            };
+            if contained(tokens_a, tokens_b) && contained(lines_a, lines_b) {
                 drop.insert((*fi_a, *mi_a));
             }
         }
@@ -2649,6 +2670,28 @@ fn dup_two(x: i32) -> i32 {
         let report = analyze_workspace(files.iter(), DupeMode::Mild, DEFAULT_MIN_TOKENS, false);
 
         assert!(report.families.is_empty(), "{:?}", report.families);
+    }
+
+    #[test]
+    fn clones_between_impls_of_one_type_are_found() {
+        let dir = TempDir::new("dup-same-type-impls");
+        let file = dir.join("lib.rs");
+        let from_impl = |source: &str| {
+            format!(
+                "impl From<{source}> for AppError {{\n    fn from(err: {source}) -> Self {{\n        let mut total = 0;\n        for i in 0..err.count() {{\n            total += i;\n        }}\n        Self {{ total }}\n    }}\n}}\n"
+            )
+        };
+        std::fs::write(&file, ["A", "B", "C"].map(from_impl).concat()).unwrap();
+
+        let files = authored([file]);
+        let report = analyze_workspace(files.iter(), DupeMode::Mild, DEFAULT_MIN_TOKENS, false);
+
+        assert_eq!(report.families.len(), 1);
+        let findings = report.to_findings();
+        let lines: Vec<usize> = findings.iter().map(|f| f.location.line.get()).collect();
+        assert_eq!(lines, [2, 11, 20]);
+        let ids: HashSet<&str> = findings.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
     }
 
     #[test]
