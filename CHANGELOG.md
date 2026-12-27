@@ -19,6 +19,7 @@ versions were published on crates.io.
 - **Baselines:** a new finding is reported as introduced even when another finding of the same rule and file was fixed in the same change; it used to count as unchanged and pass the verdict. Baselines saved from now on also record the item of each finding (`item_path`). Details: [Compare](https://casoon.github.io/judge/docs/guides/baselines-and-ci/#compare).
 - **boundaries:** `--config` with a path that does not exist exits with 2 instead of reporting that there is nothing to check.
 - **CLI:** `--save-baseline` together with `--baseline` (and `--save-pattern-baseline` with `--pattern-baseline`) is a usage error; it used to skip the comparison, overwrite the baseline and exit with 0.
+- **Determinism:** `duplicate-code` findings keep the same order in every run, and saving a baseline of an unchanged tree writes an identical file.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 
 ## [0.8.0] - 2026-11-24

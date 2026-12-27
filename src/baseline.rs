@@ -5,10 +5,10 @@
 //! in severity. The comparison is deliberately artifact-based: it neither
 //! requires nor inspects a Git repository.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::finding::{
     EvidenceClass, Finding, FindingId, Origin, RuleId, Severity, evidence_class_for_rule,
@@ -37,12 +37,31 @@ pub struct BaselineFinding {
     pub item_path: Option<String>,
 }
 
+/// Writes a map in key order: a baseline is meant to be committed, so saving
+/// an unchanged state again must produce the same bytes.
+fn serialize_sorted<V: Serialize, S: Serializer>(
+    map: &HashMap<String, V>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    map.iter().collect::<BTreeMap<_, _>>().serialize(serializer)
+}
+
+fn serialize_sorted_option<V: Serialize, S: Serializer>(
+    map: &Option<HashMap<String, V>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    map.as_ref()
+        .map(|map| map.iter().collect::<BTreeMap<_, _>>())
+        .serialize(serializer)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Baseline {
     pub schema_version: u32,
     /// judge version active when this baseline was saved.
     pub judge_version: String,
     /// Revision of every rule active when this baseline was saved.
+    #[serde(serialize_with = "serialize_sorted")]
     pub rule_revisions: HashMap<String, u32>,
     /// Authored lines of code analyzed when this baseline was saved (see
     /// [`crate::health_score`]) — lets a later run compute the historical
@@ -64,7 +83,11 @@ pub struct Baseline {
     /// comparable" per crate instead of a false delta (see todo.md §I
     /// "API-Surface-Größe pro Crate, Trend gegen Baseline", and
     /// `score_context` above for the same additive-field pattern).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_sorted_option"
+    )]
     pub api_surface_size: Option<HashMap<String, usize>>,
     pub findings: Vec<BaselineFinding>,
 }
@@ -691,6 +714,27 @@ mod tests {
         assert_eq!(loaded.findings.len(), 1);
         assert_eq!(loaded.findings[0].id, "a");
         assert_eq!(loaded.score_context, baseline.score_context);
+    }
+
+    #[test]
+    fn saved_maps_are_written_in_key_order() {
+        let names: Vec<String> = (0..20).map(|index| format!("rule-{index:02}")).collect();
+        let baseline = Baseline::new(
+            &[],
+            names.iter().map(|name| (name.clone(), 1)).collect(),
+            1000,
+            ScoreContext::from_profiles(&[]),
+        )
+        .with_api_surface_size(names.iter().map(|name| (name.clone(), 1)).collect());
+
+        let json = serde_json::to_string(&baseline).unwrap();
+
+        let entries = names
+            .iter()
+            .map(|name| format!("\"{name}\":1"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(json.matches(&entries).count(), 2, "{json}");
     }
 
     fn write_baseline_json(name: &str, json: &str) -> (crate::test_util::TempDir, PathBuf) {

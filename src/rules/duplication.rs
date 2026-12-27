@@ -1192,6 +1192,11 @@ fn find_clone_families(
         }
     }
 
+    // Hash order differs between runs; everything below, including the order
+    // of equally sized families, follows the order of `matches`.
+    let mut matches: Vec<_> = matches.into_iter().collect();
+    matches.sort_unstable();
+
     // Group maximal spans with identical content: bucket by (fingerprint,
     // token length), then verify candidates exactly against each group's
     // representative span — same content-equality grouping as the old
@@ -1989,6 +1994,35 @@ mod tests {
         let report = analyze_workspace(files.iter(), DupeMode::Mild, DEFAULT_MIN_TOKENS, false);
 
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn families_of_equal_size_keep_a_stable_order() {
+        let dir = TempDir::new("dup-order");
+        let file = dir.join("pairs.rs");
+        let source: String = (0..6)
+            .map(|pair| {
+                let body = format!(
+                    "(v: &[i32]) -> i32 {{ let mut t = {pair}; for i in v {{ if *i > {pair} {{ t += *i; }} }} t * {pair} + 1 }}\n"
+                );
+                format!("fn a{pair}{body}fn b{pair}{body}")
+            })
+            .collect();
+        std::fs::write(&file, source).unwrap();
+        let files = authored([file]);
+        let names = || -> Vec<String> {
+            analyze_workspace(files.iter(), DupeMode::Mild, DEFAULT_MIN_TOKENS, false)
+                .families
+                .iter()
+                .map(|family| family.members[0].qualified_name.clone())
+                .collect()
+        };
+
+        let first = names();
+        assert_eq!(first.len(), 6);
+        for _ in 0..5 {
+            assert_eq!(names(), first);
+        }
     }
 
     #[test]
