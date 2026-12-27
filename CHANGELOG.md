@@ -26,6 +26,7 @@ versions were published on crates.io.
 - **dupes:** `--mode strict` no longer crashes on, or compares the wrong text of, a file that starts with a byte order mark or a shebang.
 - **dupes:** clones between functions of one name in the same file, such as several `impl From<_>` blocks of one type, are found.
 - **dupes, patterns:** `level = "off"` in `judge.toml` also hides the clone families in `dupes` and the candidates in `patterns`.
+- **explain:** `--why-live` finds a function in a file module by its full path (`my_crate::parser::parse`, `crate::parser::parse`); it used to report that no such function exists.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.
 - **mutation-survivor:** `--mutants-json` also reads reports whose mutants have no `name`, and a survivor in a file that no longer exists is listed as an analysis error instead of ending the run with 2.
