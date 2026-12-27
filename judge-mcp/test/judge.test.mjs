@@ -4,10 +4,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const judgeModule = resolve(here, "../dist/judge.js");
@@ -37,7 +39,7 @@ function fake(name, code, json, stderr = "") {
     path,
     `#!/bin/sh
 while [ $# -gt 0 ]; do [ "$1" = "--output" ] && out="$2"; shift; done
-[ -n "${json}" ] && printf '%s' '${json}' > "$out"
+[ -n '${json}' ] && printf '%s' '${json}' > "$out"
 [ -n "${stderr}" ] && echo "${stderr}" >&2
 exit ${code}
 `,
@@ -61,6 +63,23 @@ test("exit code 2 is a tool error carrying stderr", () => {
   assert.match(error, /JudgeExecutionError.*exit 2.*bad config/);
 });
 
+test("exit code 2 falls back to the errors in the artifact", () => {
+  const artifact = '{"header":{},"errors":["src/a.rs: failed to parse"]}';
+  const { error } = call(fake("err2artifact", 2, artifact));
+  assert.match(error, /exit 2.*src\/a\.rs: failed to parse/);
+});
+
+test("a run that only prints a status line returns that line", () => {
+  const path = join(scratch, "status");
+  writeFileSync(path, "#!/bin/sh\necho 'baseline saved: x (0 findings)'\n");
+  chmodSync(path, 0o755);
+  assert.deepEqual(call(path), { ok: { status: "baseline saved: x (0 findings)" } });
+});
+
+test("no artifact and no output is a tool error", () => {
+  assert.match(call(fake("silent", 0, "")).error, /wrote no JSON artifact/);
+});
+
 test("unexpected exit codes are tool errors", () => {
   assert.match(call(fake("err3", 3, "")).error, /unexpected code 3/);
 });
@@ -81,5 +100,51 @@ test(
     const result = call(realBinary, ["explain-rule", "swallowed-result", "--format", "json"]);
     assert.ok(result.ok, JSON.stringify(result));
     assert.ok(JSON.stringify(result.ok).includes("swallowed-result"));
+  },
+);
+
+test(
+  "smoke: every Fast Tier tool passes arguments the real CLI accepts",
+  { skip: realBinary ? false : "set JUDGE_REAL_BINARY (or build cargo-judge) to run" },
+  async () => {
+    const workspace = join(scratch, "workspace");
+    mkdirSync(join(workspace, "src"), { recursive: true });
+    writeFileSync(
+      join(workspace, "Cargo.toml"),
+      '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n',
+    );
+    writeFileSync(join(workspace, "src/lib.rs"), "pub fn hello() {}\n");
+
+    const client = new Client({ name: "judge-mcp-test", version: "0.0.0" });
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [resolve(here, "../dist/index.js")],
+        env: { ...process.env, JUDGE_BINARY: realBinary },
+        stderr: "ignore",
+      }),
+    );
+    try {
+      const run = async (name, args = {}) => {
+        const result = await client.callTool({
+          name,
+          arguments: { workspace_root: workspace, ...args },
+        });
+        assert.ok(!result.isError, `${name}: ${result.content[0].text}`);
+        return JSON.parse(result.content[0].text);
+      };
+
+      assert.match((await run("save_baseline", { scope: "all" })).status, /^baseline saved:/);
+      const delta = await run("compare", { baseline: ".judge/baseline.json" });
+      assert.equal(delta.verdict, "pass");
+      await run("analyze", { baseline: ".judge/baseline.json" });
+      await run("health", { score: true, show_cascades: true, include_generated: true });
+      await run("dupes", { mode: "weak", min_tokens: 30, include_generated: true });
+      await run("explain_finding", { rule_id: "swallowed-result" });
+      await run("review", { command: "structure" });
+      assert.match((await run("review", { command: "boundaries" })).status, /no judge\.toml/);
+    } finally {
+      await client.close();
+    }
   },
 );

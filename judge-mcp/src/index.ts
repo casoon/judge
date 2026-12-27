@@ -358,14 +358,14 @@ server.registerTool(
 );
 
 // ---------------------------------------------------------------------------
-// compare -> `cargo-judge compare --baseline <path> --format json`
+// compare -> `cargo-judge compare <path> --format json`
 // ---------------------------------------------------------------------------
 server.registerTool(
   "compare",
   {
     title: "judge compare with baseline",
     description:
-      "Runs `cargo-judge compare --baseline <path> --format json`: compares the current " +
+      "Runs `cargo-judge compare <path> --format json`: compares the current " +
       "project state with a saved baseline artifact and reports introduced, resolved and " +
       "unchanged findings plus the verdict. Read-only.",
     inputSchema: {
@@ -375,7 +375,7 @@ server.registerTool(
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
   async ({ workspace_root, baseline }) =>
-    callJudge(["compare", "--baseline", baseline, "--format", "json"], workspace_root),
+    callJudge(["compare", baseline, "--format", "json"], workspace_root),
 );
 
 // ---------------------------------------------------------------------------
@@ -388,7 +388,7 @@ server.registerTool(
     description:
       "Saves the current findings as the baseline (`--save-baseline`). WRITES a baseline " +
       "file under `.judge/` in the analyzed workspace, replacing an earlier baseline of " +
-      "the same scope. `scope` picks the baseline: `all` (bare run), `health`, `dupes` or " +
+      "the same scope, and returns judge's status line. `scope` picks the baseline: `all` (bare run), `health`, `dupes` or " +
       "`dead-code`.",
     inputSchema: {
       workspace_root: workspaceRootField,

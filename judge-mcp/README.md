@@ -68,7 +68,7 @@ The server speaks MCP over stdio.
 | `inspect_symbol` | `cargo-judge explain <item-path> --why-live --format json` (needs a `--features deep` build) |
 | `fix_preview` | `cargo-judge fix-preview <pattern-id> --format json` |
 | `review` | `cargo-judge <structure\|complexity\|refactor\|api\|api-surface\|errors\|tests\|unsafe\|slop\|deps\|boundaries\|module-graph\|map> --format json` |
-| `compare` | `cargo-judge compare --baseline <path> --format json` |
+| `compare` | `cargo-judge compare <path> --format json` |
 | `save_baseline` | `cargo-judge [health\|dupes\|dead-code] --save-baseline --format json` |
 
 Every tool is read-only (`readOnlyHint: true`) except `save_baseline`, which
@@ -93,10 +93,14 @@ as well.
   successes — exit 1 is judge's way of reporting "there are findings", not
   an error. The JSON report is returned either way.
 - **2** (a real analyzer/config error) becomes an MCP tool error carrying
-  judge's stderr text.
+  judge's stderr text, or the errors listed in the report when the analysis
+  was incomplete.
 - cargo-judge writes `--format json` output to an artifact file instead of
   stdout. The adapter points it at a unique temp file (`--output`), returns
   the command's JSON payload without judge's artifact `header`, and always
   deletes the file, so nothing is written into the analyzed workspace.
-- A missing or unparsable artifact also becomes an MCP tool error, with a
+- A run that only has a status to report (a saved baseline, or `boundaries`
+  without a `judge.toml`) writes no artifact; the tool returns
+  `{ "status": "…" }` with judge's status line.
+- A missing or unparsable artifact otherwise becomes an MCP tool error, with a
   diagnostic hint (start of stdout or of the artifact, plus stderr).
