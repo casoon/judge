@@ -647,67 +647,53 @@ pub fn run() -> String {
         assert!(!findings[0].location.item_path.contains("Robot"));
     }
 
-    const GREETER_AND_ROBOT: &str = r#"
-pub trait Greeter {
-    fn greet(&self) -> String;
-}
+    /// One trait per kind of call, all in one crate so rust-analyzer loads only
+    /// once. `Silent` is the control: its impl is never called.
+    #[test]
+    fn calls_in_macros_by_path_and_through_dyn_count() {
+        let dir = TempDir::new("dead-trait-impl-call-kinds");
+        let traits = [
+            "InPrintln",
+            "InOwnMacro",
+            "ByTypePath",
+            "ByTraitPath",
+            "ByDynRef",
+            "ByDynBox",
+            "Silent",
+        ];
+        let mut source: String = traits
+            .iter()
+            .map(|name| {
+                format!(
+                    "pub trait {name} {{ fn call(&self) -> u8; }}\n\
+                     pub struct {name}Impl;\n\
+                     impl {name} for {name}Impl {{ fn call(&self) -> u8 {{ 1 }} }}\n"
+                )
+            })
+            .collect();
+        source.push_str(
+            r#"
+pub struct SecondDynRefImpl;
+impl ByDynRef for SecondDynRefImpl { fn call(&self) -> u8 { 2 } }
 
-pub struct Robot;
+macro_rules! call { ($it:expr) => { $it.call() }; }
 
-impl Greeter for Robot {
-    fn greet(&self) -> String {
-        "beep".to_string()
-    }
-}
-"#;
-
-    fn assert_robot_impl_is_called(name: &str, caller: &str) {
-        let dir = TempDir::new(name);
-        let workspace =
-            load_single_crate_workspace(&dir, &format!("{GREETER_AND_ROBOT}\n{caller}\n"));
+pub fn in_println() { println!("{}", InPrintlnImpl.call()); }
+pub fn in_own_macro() -> u8 { call!(InOwnMacroImpl) }
+pub fn by_type_path() -> u8 { ByTypePathImpl::call(&ByTypePathImpl) }
+pub fn by_trait_path() -> u8 { ByTraitPath::call(&ByTraitPathImpl) }
+pub fn by_dyn_ref(it: &dyn ByDynRef) -> u8 { it.call() }
+pub fn by_dyn_box(all: Vec<Box<dyn ByDynBox>>) -> Vec<u8> { all.iter().map(|it| it.call()).collect() }
+"#,
+        );
+        let workspace = load_single_crate_workspace(&dir, &source);
 
         let report = analyze_workspace(&workspace).unwrap();
+        let dead: Vec<&str> = dead_trait_impl_findings(&report)
+            .iter()
+            .map(|finding| finding.location.item_path.as_str())
+            .collect();
 
-        assert!(
-            dead_trait_impl_findings(&report).is_empty(),
-            "{caller}: {:?}",
-            report.findings
-        );
-    }
-
-    #[test]
-    fn a_call_inside_a_macro_counts() {
-        assert_robot_impl_is_called(
-            "dead-trait-impl-println",
-            r#"pub fn run() { println!("{}", Robot.greet()); }"#,
-        );
-        assert_robot_impl_is_called(
-            "dead-trait-impl-own-macro",
-            "macro_rules! greet { ($it:expr) => { $it.greet() }; }\npub fn run() -> String { greet!(Robot) }",
-        );
-    }
-
-    #[test]
-    fn a_call_by_path_counts() {
-        assert_robot_impl_is_called(
-            "dead-trait-impl-type-path",
-            "pub fn run() -> String { Robot::greet(&Robot) }",
-        );
-        assert_robot_impl_is_called(
-            "dead-trait-impl-trait-path",
-            "pub fn run() -> String { Greeter::greet(&Robot) }",
-        );
-    }
-
-    #[test]
-    fn a_call_through_dyn_counts_for_every_impl_of_the_trait() {
-        assert_robot_impl_is_called(
-            "dead-trait-impl-dyn-ref",
-            "pub fn run(greeter: &dyn Greeter) -> String { greeter.greet() }",
-        );
-        assert_robot_impl_is_called(
-            "dead-trait-impl-dyn-box",
-            "pub fn run(all: Vec<Box<dyn Greeter>>) -> Vec<String> { all.iter().map(|it| it.greet()).collect() }",
-        );
+        assert_eq!(dead, ["SilentImpl as Silent"]);
     }
 }
