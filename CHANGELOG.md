@@ -26,6 +26,7 @@ versions were published on crates.io.
 - **dupes, patterns:** `level = "off"` in `judge.toml` also hides the clone families in `dupes` and the candidates in `patterns`.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.
+- **mutation-survivor:** `--mutants-json` also reads reports whose mutants have no `name`, and a survivor in a file that no longer exists is listed as an analysis error instead of ending the run with 2.
 - **panic-in-lib, api-surface, hardcoded-secret:** helper files under `tests/` and `benches/` are no longer treated as library code; for `panic-in-lib` and `api-surface` the same holds for `examples/` and `build.rs`.
 - **principles:** calling a function of the same name on another type (`HashMap::new()` in `Cache::new`, `self.map.len()` in `len`) is no longer reported as unbounded recursion, and `parse-dont-validate` checks every parameter instead of stopping at the first non-primitive one.
 - **unlinked-file:** a module next to a target root (`mod common;` in `tests/it.rs`, `mod args;` in `src/bin/tool.rs`) is resolved instead of reported.

@@ -763,6 +763,7 @@ pub(crate) fn run_coverage(
     if let Some(mutants_json_path) = mutants_json {
         apply_mutants_report(
             &mutants_json_path,
+            &workspace.root,
             &mut findings,
             &mut analysis_errors,
             &mut rule_revisions,
@@ -827,16 +828,31 @@ pub(crate) fn run_coverage(
 /// `cargo-mutants` report and folds its `mutation-survivor` findings/errors/
 /// rule-revision into the coverage command's accumulators, the same "read
 /// report, extend, register revision" recipe `apply_crates_io_checks` uses
-/// for each crates.io sub-check.
+/// for each crates.io sub-check. A survivor in a file that no longer exists
+/// cannot be located, so it becomes an analysis error.
 fn apply_mutants_report(
     mutants_json_path: &Path,
+    workspace_root: &Path,
     findings: &mut Vec<Finding>,
     analysis_errors: &mut Vec<String>,
     rule_revisions: &mut std::collections::HashMap<String, u32>,
 ) -> Result<(), CliError> {
     let mutants_report = judge::advisory::mutants::read_mutants_report(mutants_json_path)?;
-    findings.extend(mutants_report.findings);
+    let (located, missing): (Vec<Finding>, Vec<Finding>) = mutants_report
+        .findings
+        .into_iter()
+        .partition(|finding| workspace_root.join(&finding.location.file).is_file());
+    findings.extend(located);
     analysis_errors.extend(mutants_report.errors);
+    analysis_errors.extend(missing.iter().map(|finding| {
+        format!(
+            "{}: file named in {} not found, survivor at line {} skipped — the report may be \
+             older than the source",
+            finding.location.file.display(),
+            mutants_json_path.display(),
+            finding.location.line.get()
+        )
+    }));
     rule_revisions.insert(
         judge::advisory::mutants::MUTATION_SURVIVOR_RULE.to_string(),
         judge::advisory::mutants::MUTATION_SURVIVOR_RULE_REVISION,

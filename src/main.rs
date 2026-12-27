@@ -2693,6 +2693,44 @@ fn dup_two(x: i32) -> i32 {
     }
 
     #[test]
+    fn a_mutants_report_naming_a_deleted_file_is_an_analysis_error() {
+        let dir = TempDir::new("mutants-deleted-file");
+        write_fixture_crate(&dir);
+        let lcov = dir.join("lcov.info");
+        std::fs::write(&lcov, "SF:src/lib.rs\nDA:1,1\nend_of_record\n").unwrap();
+        let mutant = |file: &str| {
+            format!(
+                r#"{{"summary": "MissedMutant", "scenario": {{"Mutant": {{"file": "{file}", "span": {{"start": {{"line": 1, "column": 1}}}}, "replacement": "()", "genre": "FnValue"}}}}}}"#
+            )
+        };
+        let mutants = dir.join("outcomes.json");
+        std::fs::write(
+            &mutants,
+            format!(
+                r#"{{"missed": 2, "outcomes": [{}, {}]}}"#,
+                mutant("src/lib.rs"),
+                mutant("src/gone.rs")
+            ),
+        )
+        .unwrap();
+
+        let text = run_to_string(
+            &dir,
+            cli_with(Command::Coverage(CoverageOptions {
+                lcov,
+                mutants_json: Some(mutants),
+                baseline_args: baseline_args(OutputFormat::Json, false, None),
+            })),
+        );
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(findings_of(&json, "mutation-survivor").len(), 1, "{json}");
+        assert!(
+            json["errors"][0].as_str().unwrap().contains("src/gone.rs"),
+            "{json}"
+        );
+    }
+
+    #[test]
     fn an_off_rule_is_hidden_from_dupes_and_patterns() {
         let dir = TempDir::new("off-rule-families");
         write_n_duplicate_clone_families(&dir, 2);
