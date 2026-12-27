@@ -976,8 +976,11 @@ pub(crate) fn run_boundaries(
 
     let workspace = crate::load_workspace()?;
 
+    // Only the default path is opt-in. A path the user named must exist, so a
+    // typo surfaces as a config error instead of "nothing to check".
+    let is_default_path = config_path.is_none();
     let config_path = config_path.unwrap_or_else(|| workspace.root.join("judge.toml"));
-    if !config_path.exists() {
+    if is_default_path && !config_path.exists() {
         writeln!(
             out,
             "no judge.toml found — boundaries are opt-in, nothing to check"

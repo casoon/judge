@@ -2292,6 +2292,28 @@ fn dup_two(x: i32) -> i32 {
         assert_eq!(text, "digraph crates {\n  \"fixture\";\n}\n");
     }
 
+    /// Without `--config` a missing `judge.toml` means "not opted in"; an
+    /// explicit path that does not exist is a config error.
+    #[test]
+    fn run_boundaries_rejects_a_missing_explicit_config() {
+        let dir = TempDir::new("boundaries-missing-config");
+        write_fixture_crate(&dir);
+        let boundaries_cli = |config: Option<PathBuf>| {
+            cli_with(Command::Boundaries(BoundariesOptions {
+                config,
+                baseline_args: baseline_args(OutputFormat::Tty, false, None),
+                graph: None,
+            }))
+        };
+
+        let result = run_in_dir(&dir, boundaries_cli(None), &mut Vec::new());
+        assert_eq!(exit_code(&result), 0);
+
+        let missing = Some(PathBuf::from("ci/judge.toml"));
+        let result = run_in_dir(&dir, boundaries_cli(missing), &mut Vec::new());
+        assert!(matches!(result, Err(CliError::Config(_))), "{result:?}");
+    }
+
     /// Same fixture, Mermaid format — todo.md §H names both `dot` and
     /// `mermaid` as the two graph output formats.
     #[test]
