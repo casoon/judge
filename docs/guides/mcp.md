@@ -59,10 +59,10 @@ tool call returns an error explaining how to fix it; the server itself still sta
 | --- | --- |
 | `analyze` | `cargo-judge --format json` |
 | `health` | `cargo-judge health --format json [--score]` |
-| `dupes` | `cargo-judge dupes --format json [--mode ...]` |
-| `dead_code` | `cargo-judge dead-code --format json` (needs a `--features deep` build) |
+| `dupes` | `cargo-judge dupes --format json [--mode ...] [--include-tests]` |
+| `dead_code` | `cargo-judge dead-code --format json [--include-tests] [--expand]` (needs a `--features deep` build) |
 | `explain_finding` | `cargo-judge explain-rule <rule-id> --format json` |
-| `inspect_symbol` | `cargo-judge explain <item-path> --why-live --format json` (needs a `--features deep` build) |
+| `inspect_symbol` | `cargo-judge explain <item-path> --why-live --format json [--include-tests] [--expand]` (needs a `--features deep` build) |
 | `fix_preview` | `cargo-judge fix-preview <pattern-id> --format json` |
 | `review` | One focused view, such as `cargo-judge structure --format json` |
 | `compare` | `cargo-judge compare <path> --format json` |

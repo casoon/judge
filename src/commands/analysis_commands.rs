@@ -633,7 +633,6 @@ pub(crate) fn run_deps(
     let mut analysis_errors = analysis_errors(&report.errors);
     let mut findings = report.findings;
 
-    #[cfg_attr(not(feature = "deep"), allow(unused_mut))]
     let mut rule_revisions = super::combined_analysis::deps_rule_revisions();
     findings.extend(judge::rules::slopsquat::analyze_name_collision(&workspace));
 
@@ -990,6 +989,17 @@ pub(crate) fn run_boundaries(
     let format = baseline_args.format;
 
     if let Some(graph_format) = graph {
+        if !matches!(format, OutputFormat::Tty) {
+            return Err(CliError::Config(
+                "`boundaries --graph` renders DOT or Mermaid directly; omit `--format`".to_string(),
+            ));
+        }
+        if baseline_args.save_baseline || baseline_args.baseline.is_some() {
+            return Err(CliError::Config(
+                "`boundaries --graph` cannot be combined with `--save-baseline` or `--baseline`"
+                    .to_string(),
+            ));
+        }
         let crate_graph = judge::rules::boundaries::build_crate_graph(None)?;
         let rendered = match graph_format {
             GraphFormat::Dot => crate_graph.to_dot(),
@@ -1564,9 +1574,8 @@ fn save_or_compare_api_surface_baseline(
     )
 }
 
-/// `run_api_surface`'s TTY output: summary counts, error/exclusion lines,
-/// then one `[severity] file:line item` line per `undocumented-public-item`/
-/// `semver-hazard` finding.
+/// `run_api_surface`'s TTY output: per-rule summary counts, error/exclusion
+/// lines, then one `[severity] rule file:line item` line per finding.
 fn write_api_surface_tty(
     out: &mut dyn Write,
     findings: &[Finding],
@@ -1576,7 +1585,16 @@ fn write_api_surface_tty(
     excluded_generated: usize,
     suppressed_inline: usize,
 ) -> std::io::Result<()> {
-    writeln!(out, "undocumented public items: {}", findings.len())?;
+    let undocumented_count = findings
+        .iter()
+        .filter(|finding| finding.rule == judge::rules::api_surface::UNDOCUMENTED_PUBLIC_ITEM_RULE)
+        .count();
+    let semver_hazard_count = findings
+        .iter()
+        .filter(|finding| finding.rule == judge::rules::api_surface::SEMVER_HAZARD_RULE)
+        .count();
+    writeln!(out, "undocumented public items: {undocumented_count}")?;
+    writeln!(out, "semver hazards: {semver_hazard_count}")?;
     if let Some(checked) = deep_checked {
         writeln!(out, "pub fns checked (leaked_dependency_type): {checked}")?;
     }
@@ -1586,8 +1604,9 @@ fn write_api_surface_tty(
     for finding in findings {
         writeln!(
             out,
-            "  [{}] {}:{}  {}",
+            "  [{}] {}  {}:{}  {}",
             severity_label(finding.severity),
+            finding.rule,
             finding.location.file.display(),
             finding.location.line,
             finding.location.item_path

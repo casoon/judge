@@ -148,6 +148,10 @@ const DupesInputSchema = {
     .describe("Minimum span length in tokens for a clone family (--min-tokens)."),
   baseline: z.string().optional().describe("Path to a saved baseline to compare against."),
   include_generated: z.boolean().optional().describe("Analyze generated files too."),
+  include_tests: z
+    .boolean()
+    .optional()
+    .describe("Include test-only functions and integration-test targets (--include-tests)."),
 };
 
 server.registerTool(
@@ -160,12 +164,13 @@ server.registerTool(
     inputSchema: DupesInputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
-  async ({ workspace_root, mode, min_tokens, baseline, include_generated }) => {
+  async ({ workspace_root, mode, min_tokens, baseline, include_generated, include_tests }) => {
     const args: string[] = ["dupes"];
     if (mode) args.push("--mode", mode);
     if (min_tokens !== undefined) args.push("--min-tokens", String(min_tokens));
     if (baseline) args.push("--baseline", baseline);
     if (include_generated) args.push("--include-generated");
+    if (include_tests) args.push("--include-tests");
     args.push("--format", "json");
     return callJudge(args, workspace_root);
   },
@@ -180,6 +185,12 @@ const DeadCodeInputSchema = {
     .boolean()
     .optional()
     .describe("Count a #[test]-only reference as usage (--include-tests)."),
+  expand: z
+    .boolean()
+    .optional()
+    .describe(
+      "Expand proc macros and load build-script outputs (--expand). Executes workspace build scripts.",
+    ),
   baseline: z.string().optional().describe("Path to a saved baseline to compare against."),
 };
 
@@ -197,9 +208,10 @@ server.registerTool(
     inputSchema: DeadCodeInputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
-  async ({ workspace_root, include_tests, baseline }) => {
+  async ({ workspace_root, include_tests, expand, baseline }) => {
     const args: string[] = ["dead-code"];
     if (include_tests) args.push("--include-tests");
+    if (expand) args.push("--expand");
     if (baseline) args.push("--baseline", baseline);
     args.push("--format", "json");
     return callJudge(args, workspace_root);
@@ -267,6 +279,12 @@ const InspectSymbolInputSchema = {
     .boolean()
     .optional()
     .describe("Count a #[test]-only call as reaching the item (--include-tests)."),
+  expand: z
+    .boolean()
+    .optional()
+    .describe(
+      "Expand proc macros and load build-script outputs (--expand). Executes workspace build scripts.",
+    ),
 };
 
 server.registerTool(
@@ -284,10 +302,11 @@ server.registerTool(
     inputSchema: InspectSymbolInputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
-  async ({ workspace_root, item_path, why_live, include_tests }) => {
+  async ({ workspace_root, item_path, why_live, include_tests, expand }) => {
     const args: string[] = ["explain", item_path];
     if (why_live) args.push("--why-live");
     if (include_tests) args.push("--include-tests");
+    if (expand) args.push("--expand");
     args.push("--format", "json");
     return callJudge(args, workspace_root);
   },
@@ -324,6 +343,7 @@ server.registerTool(
 // review -> `cargo-judge <command> --format json` for the focused read-only views
 // ---------------------------------------------------------------------------
 const REVIEW_COMMANDS = [
+  "inspect",
   "structure",
   "complexity",
   "refactor",
@@ -337,6 +357,8 @@ const REVIEW_COMMANDS = [
   "boundaries",
   "module-graph",
   "map",
+  "patterns",
+  "principles",
 ] as const;
 
 server.registerTool(

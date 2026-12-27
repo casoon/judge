@@ -170,7 +170,10 @@ impl Command {
             Self::Dupes(options) => Some((options.baseline_args.format, "dupes")),
             Self::Health(options) => Some((options.baseline_args.format, "health")),
             Self::Deps(options) => Some((options.baseline_args.format, "deps")),
-            Self::Boundaries(options) => Some((options.baseline_args.format, "boundaries")),
+            Self::Boundaries(options) => options
+                .graph
+                .is_none()
+                .then_some((options.baseline_args.format, "boundaries")),
             Self::DeadCode(options) => Some((options.baseline_args.format, "dead-code")),
             Self::Explain(options) => Some((options.format, "explain")),
             Self::Compare(options) => Some((options.format, "compare")),

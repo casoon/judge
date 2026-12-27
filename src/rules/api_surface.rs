@@ -64,7 +64,7 @@ use crate::rules::deps::{UsageDomain, classify_domain};
 pub const UNDOCUMENTED_PUBLIC_ITEM_RULE: &str = "undocumented-public-item";
 /// Bump when the undocumented-public-item rule's logic changes (see todo.md
 /// §5 "Regelversions-Schutz").
-pub const UNDOCUMENTED_PUBLIC_ITEM_RULE_REVISION: u32 = 2;
+pub const UNDOCUMENTED_PUBLIC_ITEM_RULE_REVISION: u32 = 3;
 
 /// Rule id shared by both `semver-hazard` sub-cases (see the module doc
 /// comment's "`semver-hazard` scope" section); `evidence.kind` distinguishes
@@ -73,7 +73,7 @@ pub const SEMVER_HAZARD_RULE: &str = "semver-hazard";
 /// Bump when any semver-hazard sub-case's logic changes, including the
 /// Deep-Tier `leaked_dependency_type` sub-case in
 /// `crate::rules::api_surface_deep` (see todo.md §5 "Regelversions-Schutz").
-pub const SEMVER_HAZARD_RULE_REVISION: u32 = 3;
+pub const SEMVER_HAZARD_RULE_REVISION: u32 = 4;
 
 #[derive(Debug)]
 pub enum ApiSurfaceError {
@@ -215,6 +215,17 @@ pub(crate) fn is_library_source(krate: &CrateInfo, file: &SourceFile) -> bool {
     classify_domain(relative) == UsageDomain::Normal
 }
 
+/// Out-of-line module files in `krate` reached only through a `#[cfg(test)]`
+/// `mod` declaration — test code as a whole, never part of the public API.
+pub(crate) fn cfg_test_files(krate: &CrateInfo) -> std::collections::HashSet<PathBuf> {
+    let paths: Vec<PathBuf> = krate
+        .source_files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect();
+    crate::rules::module_graph::cfg_test_module_files(&paths)
+}
+
 /// Runs [`analyze_file`] over every crate's source files and aggregates the
 /// results, plus each crate's api-surface-size count (see [`ApiSurfaceSize`]).
 /// Generated files are skipped unless `include_generated` is set (see
@@ -226,9 +237,10 @@ pub fn analyze_workspace<'a>(
 ) -> WorkspaceApiSurface {
     let mut report = WorkspaceApiSurface::default();
     for krate in crates {
+        let test_only = cfg_test_files(krate);
         let mut crate_item_count = 0;
         for file in &krate.source_files {
-            if !is_library_source(krate, file) {
+            if !is_library_source(krate, file) || test_only.contains(&file.path) {
                 continue;
             }
             if !include_generated && !file.kind.is_locally_reportable() {
@@ -1127,5 +1139,42 @@ pub enum Bar {
 
         let included = analyze_workspace([&krate], true);
         assert_eq!(semver_hazard_findings(&included.findings).len(), 1);
+    }
+
+    #[test]
+    fn analyze_workspace_excludes_out_of_line_cfg_test_module_files() {
+        let dir = TempDir::new("api-surface-cfg-test-mod-file");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let lib_file = dir.join("src/lib.rs");
+        let test_util_file = dir.join("src/test_util.rs");
+        std::fs::write(
+            &lib_file,
+            "#[cfg(test)]\nmod test_util;\n\n/// Documented.\npub fn live_api() {}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &test_util_file,
+            "pub struct UndocumentedHelper { pub field: i32 }\npub fn helper() {}\n",
+        )
+        .unwrap();
+
+        let krate = test_crate(
+            &dir,
+            "fixture",
+            vec![
+                SourceFile {
+                    path: lib_file,
+                    kind: crate::ingest::SourceKind::Authored,
+                },
+                SourceFile {
+                    path: test_util_file,
+                    kind: crate::ingest::SourceKind::Authored,
+                },
+            ],
+        );
+
+        let report = analyze_workspace([&krate], false);
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(report.api_surface_size.per_crate["fixture"], 1);
     }
 }

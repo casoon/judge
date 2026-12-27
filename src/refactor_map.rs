@@ -101,6 +101,10 @@ struct FileMetrics {
 /// `include_tests` is set, so the default attention list stays focused on
 /// production code while still exposing the omitted evidence in JSON.
 pub fn analyze(workspace: &Workspace, include_tests: bool) -> RefactorMap {
+    crate::parse::ensure_parse_session(|| analyze_inner(workspace, include_tests))
+}
+
+fn analyze_inner(workspace: &Workspace, include_tests: bool) -> RefactorMap {
     let source_files = workspace
         .crates
         .iter()
@@ -121,7 +125,7 @@ pub fn analyze(workspace: &Workspace, include_tests: bool) -> RefactorMap {
     let mut analysis_errors: Vec<String> =
         complexity.errors.iter().map(ToString::to_string).collect();
     analysis_errors.extend(duplication.errors.iter().map(ToString::to_string));
-    let test_source_files = workspace
+    let mut test_source_files = workspace
         .crates
         .iter()
         .flat_map(|krate| {
@@ -132,6 +136,14 @@ pub fn analyze(workspace: &Workspace, include_tests: bool) -> RefactorMap {
                 .map(|source_file| source_file.path.clone())
         })
         .collect::<HashSet<_>>();
+    for krate in &workspace.crates {
+        let paths: Vec<PathBuf> = krate
+            .source_files
+            .iter()
+            .map(|source_file| source_file.path.clone())
+            .collect();
+        test_source_files.extend(crate::rules::module_graph::cfg_test_module_files(&paths));
+    }
     let mut metrics = HashMap::<PathBuf, FileMetrics>::new();
     for function in complexity.functions {
         let entry = metrics.entry(function.file.clone()).or_default();
@@ -335,6 +347,22 @@ fn second() {
         assert_eq!(
             map.duplication.top_families[0].files,
             [PathBuf::from("src/high.rs")]
+        );
+    }
+
+    #[test]
+    fn analyze_parses_each_authored_file_at_most_once() {
+        let root = crate::test_util::TempDir::new("refactor-map-parse-once");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/high.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(root.join("src/low.rs"), "fn b() {}\n").unwrap();
+        std::fs::write(root.join("src/generated.rs"), "fn generated() {}\n").unwrap();
+
+        let (_, summary) = crate::parse::with_parse_session(|| analyze(&workspace(&root), false));
+        assert!(
+            summary.parse_counts().values().all(|&count| count == 1),
+            "parse counts: {:?}",
+            summary.parse_counts()
         );
     }
 }

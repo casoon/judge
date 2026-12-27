@@ -827,9 +827,11 @@ pub fn analyze_workspace(
         let mut report = DeepApiSurfaceReport::default();
 
         for krate in &workspace.crates {
+            let test_only = api_surface::cfg_test_files(krate);
             for file in &krate.source_files {
                 if !file.kind.is_locally_reportable()
                     || !api_surface::is_library_source(krate, file)
+                    || test_only.contains(&file.path)
                 {
                     continue;
                 }
