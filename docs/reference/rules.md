@@ -66,7 +66,33 @@ Every report names the active overrides, so a relaxed verdict is never silent: a
 `rule overrides: …` line in the TTY and Markdown header, `rule_overrides` in JSON, and
 `invocations[].ruleConfigurationOverrides` in SARIF. `cargo judge explain-rule <id>` shows the
 effective level when `judge.toml` changes it, and `cargo judge init` writes a commented example.
-Levels apply to the whole workspace; there are no per-path or per-crate levels.
+Levels apply to the whole workspace; there are no per-path or per-crate levels. For a single
+finding, use an inline comment.
+
+## Suppress a single finding
+
+A `judge-ignore` comment drops one rule's finding at one place and records why:
+
+```rust
+// judge-ignore: panic-in-lib — the caller checked that the value is present
+value.unwrap()
+```
+
+- **Place:** at the end of the reported line, or as a `//` comment of its own on the line directly
+  before it. Nothing may stand between the two, not even an attribute or a second comment line, so
+  keep the reason on one line.
+- **Form:** one rule id, a separator (`—`, `--` or `-`, with a space on both sides) and a reason. If
+  the separator or the reason is missing, or the comment names several ids, judge exits with 2.
+  It checks only comments that sit at a finding.
+- **Rule id:** an id from the table below. A misspelled id is not reported; the finding just stays.
+- **Effect:** the finding is dropped before the baseline, the verdict and the score, as if it had
+  never fired. The combined report shows the number as `inline suppressions: N`, JSON as
+  `suppressed_inline`. `errors`, `tests`, `unsafe`, `slop` and `coverage` do not show it.
+
+Most findings about a `Cargo.toml` are reported at line 1 of the file. A
+`# judge-ignore: <rule-id> — <reason>` at the end of that line works, but it drops all findings of the
+rule reported there. For duplicated code there is a separate comment, see
+[Duplicate code](../../guides/duplicate-code/#intentional-duplicates).
 
 ## All rules
 

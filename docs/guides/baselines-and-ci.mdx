@@ -70,6 +70,9 @@ baseline still holds for it are listed as **not evaluated** (`not_evaluated` in 
 resolved: the run never looked for them. An unknown rule id or level exits with 2 before any
 analysis. See [Rules](../../reference/rules/) for the full table.
 
+To accept a single finding instead of changing the whole rule, put a
+[`judge-ignore` comment](../../reference/rules/#suppress-a-single-finding) with a reason next to it.
+
 ## In CI
 
 Commit the baseline (or restore it as a CI artifact) and let a job compare against it. A GitHub
