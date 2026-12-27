@@ -21,6 +21,11 @@
 //! function/type-item check below (see `publishable_crates`); the other
 //! two rules don't yet narrow their scope by a crate's `publish` field
 //! either.
+//!
+//! **Types, consts and statics are judged by references, not by calls:** the
+//! call hierarchy only follows functions, so for these items any reference in
+//! their own crate counts as use. A type's own `impl` header is such a
+//! reference, so a type with an `impl` block is never reported.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -38,7 +43,7 @@ use crate::rules::boundaries::module_path_for_file;
 pub const UNUSED_PUB_WORKSPACE_RULE: &str = "unused-pub-workspace";
 /// Bump when the unused-pub-workspace rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const UNUSED_PUB_WORKSPACE_RULE_REVISION: u32 = 1;
+pub const UNUSED_PUB_WORKSPACE_RULE_REVISION: u32 = 2;
 
 /// The `unused-pub-workspace` sibling for a crate whose resolved `publish`
 /// field allows publishing (see `publishable_crates`): the same
@@ -53,7 +58,7 @@ pub const UNUSED_PUB_WORKSPACE_RULE_REVISION: u32 = 1;
 pub const UNUSED_PUB_API_RULE: &str = "unused-pub-api";
 /// Bump when the unused-pub-api rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const UNUSED_PUB_API_RULE_REVISION: u32 = 1;
+pub const UNUSED_PUB_API_RULE_REVISION: u32 = 2;
 
 /// An enum variant with no construction-position reference found anywhere in
 /// the examined workspace view (see `walk_enum_variants`,
@@ -76,7 +81,7 @@ pub const DEAD_ENUM_VARIANT_RULE_REVISION: u32 = 1;
 pub const TEST_ONLY_PUB_RULE: &str = "test-only-pub";
 /// Bump when the test-only-pub rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const TEST_ONLY_PUB_RULE_REVISION: u32 = 1;
+pub const TEST_ONLY_PUB_RULE_REVISION: u32 = 2;
 
 /// A non-`pub` item (private, `pub(crate)`, `pub(super)`, `pub(in path)`)
 /// with no path from any recognized entry point in the examined
@@ -104,7 +109,7 @@ pub const TEST_ONLY_PUB_RULE_REVISION: u32 = 1;
 pub const UNREACHABLE_FROM_ENTRY_RULE: &str = "unreachable-from-entry";
 /// Bump when the unreachable-from-entry rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const UNREACHABLE_FROM_ENTRY_RULE_REVISION: u32 = 1;
+pub const UNREACHABLE_FROM_ENTRY_RULE_REVISION: u32 = 2;
 
 /// A workspace crate's cross-crate coupling, expressed as Robert C. Martin's
 /// Instability metric `I = Ce / (Ca + Ce)` from *Agile Software Development:
@@ -873,6 +878,9 @@ fn accumulate_coupling_edges(
 /// exactly the same reachability mechanism and differ only in how a
 /// publishable crate's "nothing referenced it in this workspace" result
 /// should be read.
+///
+/// `is_function` is `false` for a type, const or static: the call hierarchy
+/// has no answer for those, so any reference counts as use.
 #[allow(clippy::too_many_arguments)]
 fn check_item(
     analysis: &crate::reachability::CallGraph<'_>,
@@ -884,6 +892,7 @@ fn check_item(
     file_id: FileId,
     krate_name: &str,
     qualified_name: &str,
+    is_function: bool,
     offset: u32,
     line: usize,
     include_tests: bool,
@@ -916,7 +925,9 @@ fn check_item(
         edge_counts,
         module_edge_counts,
     );
-    if is_used_externally(&referencing, crate_of_file, krate_name) {
+    if is_used_externally(&referencing, crate_of_file, krate_name)
+        || (!is_function && !referencing.is_empty())
+    {
         return;
     }
 
@@ -1186,6 +1197,7 @@ fn check_test_only_pub(
     file_id: FileId,
     krate_name: &str,
     qualified_name: &str,
+    is_function: bool,
     offset: u32,
     line: usize,
     report: &mut WorkspaceDeadCode,
@@ -1203,24 +1215,37 @@ fn check_test_only_pub(
         return;
     }
 
-    let Some(production_reachable) =
-        reachable_or_bail(analysis, entry_keys_production, position, false, report)
-    else {
-        return;
-    };
-    if production_reachable {
-        // Reachable in production already — not test-only.
-        return;
-    }
+    if is_function {
+        let Some(production_reachable) =
+            reachable_or_bail(analysis, entry_keys_production, position, false, report)
+        else {
+            return;
+        };
+        if production_reachable {
+            // Reachable in production already — not test-only.
+            return;
+        }
 
-    let Some(all_reachable) = reachable_or_bail(analysis, entry_keys_all, position, true, report)
-    else {
-        return;
-    };
-    if !all_reachable {
-        // Unreachable even with tests counted — `unused-pub-workspace`'s/
-        // `unused-pub-api`'s territory, not this rule's.
-        return;
+        let Some(all_reachable) =
+            reachable_or_bail(analysis, entry_keys_all, position, true, report)
+        else {
+            return;
+        };
+        if !all_reachable {
+            // Unreachable even with tests counted — `unused-pub-workspace`'s/
+            // `unused-pub-api`'s territory, not this rule's.
+            return;
+        }
+    } else {
+        // No call hierarchy for a type, const or static: test-only means every
+        // reference sits in test code.
+        let Some(in_production) = referencing_files_or_bail(analysis, position, false, report)
+        else {
+            return;
+        };
+        if !in_production.is_empty() || referencing.is_empty() {
+            return;
+        }
     }
 
     let evidence = serde_json::json!({
@@ -1403,6 +1428,7 @@ fn check_pub_site(
     file_id: FileId,
     krate_name: &str,
     qualified_name: &str,
+    is_function: bool,
     offset: u32,
     line: usize,
     include_tests: bool,
@@ -1424,6 +1450,7 @@ fn check_pub_site(
         file_id,
         krate_name,
         qualified_name,
+        is_function,
         offset,
         line,
         include_tests,
@@ -1444,6 +1471,7 @@ fn check_pub_site(
         file_id,
         krate_name,
         qualified_name,
+        is_function,
         offset,
         line,
         report,
@@ -1495,6 +1523,7 @@ fn scan_file_for_dead_code(
                 file_id,
                 krate_name,
                 &site.qualified_name,
+                true,
                 offset,
                 line,
                 include_tests,
@@ -1518,8 +1547,8 @@ fn scan_file_for_dead_code(
         // not a trait-impl method (dispatched through the trait), not test
         // code outside `--include-tests`, not a proc-macro or build-script
         // entry, not named in a `const`/`static` initializer of this file,
-        // and judged against the entry points plus, for a publishable
-        // library, its public API (see `reachability::public_api_keys`).
+        // and judged against the entry points plus every function that can be
+        // called without a visible call (see `reachability::implicit_root_keys`).
         let last_ident = site.qualified_name.rsplit("::").next().unwrap_or_default();
         let exempt = site.in_trait_impl
             || (site.is_test_context && !include_tests)
@@ -1562,6 +1591,7 @@ fn scan_file_for_dead_code(
                 file_id,
                 krate_name,
                 &site.qualified_name,
+                false,
                 offset,
                 line,
                 include_tests,
@@ -1702,8 +1732,8 @@ pub fn analyze_workspace_with(
     }
 
     let mut private_check_keys = entry_keys.clone();
-    match crate::reachability::public_api_keys(workspace, ctx, &publishable) {
-        Ok(api_keys) => private_check_keys.extend(api_keys),
+    match crate::reachability::implicit_root_keys(workspace, ctx, &publishable) {
+        Ok(implicit_roots) => private_check_keys.extend(implicit_roots),
         Err(err) => report.errors.push(reachability_error(err)),
     }
 
@@ -2411,6 +2441,104 @@ pub static DEAD_STATIC: i32 = 2;
     }
 
     #[test]
+    fn a_pub_type_or_const_used_only_in_its_own_crate_is_not_flagged() {
+        let dir = TempDir::new("dead-code-own-crate-types");
+        let workspace = load_single_crate_workspace(
+            &dir,
+            r#"pub struct Settings {
+    pub limit: usize,
+}
+pub const LIMIT: usize = 3;
+pub struct NeverNamed;
+
+pub fn settings() -> Settings {
+    Settings { limit: LIMIT }
+}
+"#,
+        );
+
+        let report = analyze_workspace(&workspace, true).unwrap();
+        let names: HashSet<&str> = report
+            .findings
+            .iter()
+            .map(|f| f.location.item_path.as_str())
+            .collect();
+
+        assert!(!names.contains("Settings"), "{names:?}");
+        assert!(!names.contains("LIMIT"), "{names:?}");
+        assert!(names.contains("NeverNamed"), "{names:?}");
+    }
+
+    #[test]
+    fn a_pub_const_named_only_in_a_test_is_flagged_test_only_pub() {
+        let dir = TempDir::new("dead-code-test-only-const");
+        let workspace = load_single_crate_workspace(
+            &dir,
+            r#"pub const FIXTURE: usize = 3;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_test() {
+        assert_eq!(super::FIXTURE, 3);
+    }
+}
+"#,
+        );
+
+        let report = analyze_workspace(&workspace, false).unwrap();
+
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.rule == TEST_ONLY_PUB_RULE && f.location.item_path == "FIXTURE"),
+            "{:?}",
+            report.findings
+        );
+    }
+
+    #[test]
+    fn a_helper_of_a_trait_impl_in_an_unpublished_binary_is_not_flagged() {
+        let dir = TempDir::new("dead-code-bin-trait-impl");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/main.rs"),
+            r#"struct S;
+impl std::fmt::Display for S {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(helper())
+    }
+}
+fn helper() -> &'static str {
+    "s"
+}
+fn never_called() {}
+fn main() {
+    println!("{}", S);
+}
+"#,
+        )
+        .unwrap();
+        let workspace = crate::ingest::load(Some(&dir.join("Cargo.toml"))).unwrap();
+
+        let report = analyze_workspace(&workspace, true).unwrap();
+        let names: Vec<&str> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == UNREACHABLE_FROM_ENTRY_RULE)
+            .map(|f| f.location.item_path.as_str())
+            .collect();
+
+        assert_eq!(names, ["never_called"]);
+    }
+
+    #[test]
     fn a_private_struct_is_not_judged_for_reachability() {
         // The call hierarchy follows functions only, so a non-`pub` type is
         // never reported: it would be dead whenever it is used outside a
@@ -2646,6 +2774,7 @@ pub extern "C" fn exported_b() -> i32 {
             file_id,
             &krate.name,
             "not_a_symbol",
+            true,
             offset,
             2,
             true,

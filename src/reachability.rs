@@ -327,28 +327,29 @@ pub(crate) fn entry_point_positions(
     Ok(entries)
 }
 
-/// Positions of the public API of every library crate in `publishable`:
-/// `pub` functions, trait-impl methods and trait default methods outside test
-/// code. Consumers outside the workspace may call them, so for a publishable
-/// library they count as roots when judging *private* functions.
-pub(crate) fn public_api_keys(
+/// Positions of functions outside test code that may be called without a call
+/// the call hierarchy sees, and so count as roots when judging *private*
+/// functions: trait-impl methods and trait default methods of every crate
+/// (called through the trait, an operator or a macro such as `println!`), and
+/// the `pub` functions of every library crate in `publishable` (called by
+/// consumers outside the workspace).
+pub(crate) fn implicit_root_keys(
     workspace: &Workspace,
     ctx: &DeepContext,
     publishable: &HashSet<String>,
 ) -> Result<HashSet<(FileId, u32)>, ReachabilityError> {
     let mut keys = HashSet::new();
     for krate in &workspace.crates {
-        let is_lib = krate
-            .entry_points
-            .iter()
-            .any(|entry| entry.kind == EntryPointKind::Lib);
-        if !is_lib || !publishable.contains(&krate.name) {
-            continue;
-        }
+        let has_public_api = publishable.contains(&krate.name)
+            && krate
+                .entry_points
+                .iter()
+                .any(|entry| entry.kind == EntryPointKind::Lib);
         walk_crate_functions(krate, ctx, |file_id, _path, site| {
-            let is_api =
-                site.in_trait_impl || matches!(site.vis, None | Some(syn::Visibility::Public(_)));
-            if is_api && !site.is_test_context {
+            let is_root = site.in_trait_impl
+                || site.vis.is_none()
+                || (has_public_api && matches!(site.vis, Some(syn::Visibility::Public(_))));
+            if is_root && !site.is_test_context {
                 let offset = site.ident_span.byte_range().start as u32;
                 keys.insert((file_id, offset));
             }
