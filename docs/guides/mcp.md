@@ -69,6 +69,8 @@ tool call returns an error explaining how to fix it; the server itself still sta
 | `save_baseline` | `cargo-judge [health\|dupes\|dead-code] --save-baseline` |
 
 All tools are read-only except `save_baseline`, which writes a baseline file under `.judge/` in the
-analyzed workspace; cargo-judge never modifies code. `explain_finding` explains the **rule**
+analyzed workspace, and `dead_code` and `inspect_symbol`, which run the workspace's build scripts
+and proc macros when `expand` is set. MCP clients may ask before calling these three. cargo-judge
+itself never modifies code. `explain_finding` explains the **rule**
 behind a finding (evidence class, preconditions, exclusions, verdict effect), not the individual
 occurrence, because the CLI has no per-finding explain command.

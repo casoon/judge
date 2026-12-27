@@ -10,7 +10,7 @@ versions were published on crates.io.
 
 - **Contributors:** the crate is published to crates.io from a tag workflow (`release-crates.yml`) through Trusted Publishing, after approval in the `crates-io` environment.
 - **health, patterns, principles, map, structure, complexity, dead-code:** each source file is now read and parsed once per run (about 3–4× faster on this repository); output is unchanged.
-- **judge-mcp:** `dupes` accepts `include_tests`, `dead_code` and `inspect_symbol` accept `expand`, and `review` also covers `inspect`, `patterns` and `principles`.
+- **judge-mcp:** `dupes` accepts `include_tests`, `dead_code` and `inspect_symbol` accept `expand` and are no longer marked read-only, because `expand` runs workspace code, and `review` also covers `inspect`, `patterns` and `principles`.
 - **Pages:** the project site uses the current shared theme (0.30.4).
 - **Pages:** the footer links the matching CASOON service page.
 - **Project site:** examples and the start-page terminal scene show judge 0.8.0 output on its own source tree (theme 0.17.1).

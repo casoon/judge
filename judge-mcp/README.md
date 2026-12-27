@@ -72,8 +72,10 @@ The server speaks MCP over stdio.
 | `save_baseline` | `cargo-judge [health\|dupes\|dead-code] --save-baseline --format json` |
 
 Every tool is read-only (`readOnlyHint: true`) except `save_baseline`, which
-writes a baseline file under `.judge/` in the analyzed workspace and is marked
-accordingly. `cargo-judge` never modifies source code.
+writes a baseline file under `.judge/` in the analyzed workspace, and
+`dead_code` and `inspect_symbol`, which run the workspace's build scripts and
+proc macros when `expand` is set. These three are marked accordingly.
+`cargo-judge` itself never modifies source code.
 
 ### Naming deviation: `explain_finding`
 

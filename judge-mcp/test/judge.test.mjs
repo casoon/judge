@@ -127,6 +127,29 @@ test(
   },
 );
 
+test("only tools that write or can run workspace code are not marked read-only", async () => {
+  const client = new Client({ name: "judge-mcp-test", version: "0.0.0" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve(here, "../dist/index.js")],
+      stderr: "ignore",
+    }),
+  );
+  try {
+    const { tools } = await client.listTools();
+    const notReadOnly = tools.filter((tool) => !tool.annotations.readOnlyHint);
+    assert.deepEqual(notReadOnly.map((tool) => tool.name).sort(), [
+      "dead_code",
+      "inspect_symbol",
+      "save_baseline",
+    ]);
+    assert.ok(notReadOnly.every((tool) => tool.annotations.destructiveHint));
+  } finally {
+    await client.close();
+  }
+});
+
 test(
   "smoke: every Fast Tier tool passes arguments the real CLI accepts",
   { skip: realBinary ? false : "set JUDGE_REAL_BINARY (or build cargo-judge) to run" },

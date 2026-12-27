@@ -25,7 +25,8 @@ const server = new McpServer(
       "Thin adapter over the cargo-judge CLI. Computes no findings itself; " +
       "every tool call runs cargo-judge as a subprocess and returns its --format json " +
       "output. All tools are read-only except save_baseline, which writes a baseline " +
-      "file into the analyzed workspace. cargo-judge's exit code convention: 0 = clean, 1 = findings present " +
+      "file into the analyzed workspace, and dead_code and inspect_symbol with expand, which run " +
+      "the workspace's build scripts and proc macros. cargo-judge's exit code convention: 0 = clean, 1 = findings present " +
       "(a normal result, not an error), 2 = real analyzer/config error (surfaced as a " +
       "tool error). judge-mcp is optional: it is neither an install nor a runtime " +
       "requirement of judge itself.",
@@ -203,10 +204,12 @@ server.registerTool(
       "references, unreachable from any detected entry point. Requires a cargo-judge " +
       "binary built with `--features deep` (the Deep Tier); if the configured " +
       "JUDGE_BINARY was built without that feature, judge itself reports an error and " +
-      "this tool passes that error through unchanged. Read-only; computes nothing " +
-      "itself, only forwards judge's own JSON report.",
+      "this tool passes that error through unchanged. Read-only unless `expand` is set, " +
+      "which executes workspace code; computes nothing itself, only forwards judge's own " +
+      "JSON report.",
     inputSchema: DeadCodeInputSchema,
-    annotations: { readOnlyHint: true, destructiveHint: false },
+    // `expand` runs the build scripts and proc macros of the workspace.
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   async ({ workspace_root, include_tests, expand, baseline }) => {
     const args: string[] = ["dead-code"];
@@ -297,10 +300,11 @@ server.registerTool(
       "recognized entry point to the given item, with each edge classified " +
       "static/dynamic/macro/generated/unknown. Requires a cargo-judge binary built with " +
       "`--features deep`; if unavailable, judge itself reports an error and this tool " +
-      "passes it through unchanged. Read-only; computes nothing itself, only forwards " +
-      "judge's own JSON output.",
+      "passes it through unchanged. Read-only unless `expand` is set, which executes " +
+      "workspace code; computes nothing itself, only forwards judge's own JSON output.",
     inputSchema: InspectSymbolInputSchema,
-    annotations: { readOnlyHint: true, destructiveHint: false },
+    // `expand` runs the build scripts and proc macros of the workspace.
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
   async ({ workspace_root, item_path, why_live, include_tests, expand }) => {
     const args: string[] = ["explain", item_path];
