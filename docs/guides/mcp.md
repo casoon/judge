@@ -59,16 +59,18 @@ tool call returns an error explaining how to fix it; the server itself still sta
 | --- | --- |
 | `analyze` | `cargo-judge --format json` |
 | `health` | `cargo-judge health --format json [--score]` |
-| `dupes` | `cargo-judge dupes --format json [--mode ...]` |
-| `dead_code` | `cargo-judge dead-code --format json` (needs a `--features deep` build) |
+| `dupes` | `cargo-judge dupes --format json [--mode ...] [--include-tests]` |
+| `dead_code` | `cargo-judge dead-code --format json [--include-tests] [--expand]` (needs a `--features deep` build) |
 | `explain_finding` | `cargo-judge explain-rule <rule-id> --format json` |
-| `inspect_symbol` | `cargo-judge explain <item-path> --why-live --format json` (needs a `--features deep` build) |
+| `inspect_symbol` | `cargo-judge explain <item-path> --why-live --format json [--include-tests] [--expand]` (needs a `--features deep` build) |
 | `fix_preview` | `cargo-judge fix-preview <pattern-id> --format json` |
 | `review` | One focused view, such as `cargo-judge structure --format json` |
 | `compare` | `cargo-judge compare <path> --format json` |
 | `save_baseline` | `cargo-judge [health\|dupes\|dead-code] --save-baseline` |
 
 All tools are read-only except `save_baseline`, which writes a baseline file under `.judge/` in the
-analyzed workspace; cargo-judge never modifies code. `explain_finding` explains the **rule**
+analyzed workspace, and `dead_code` and `inspect_symbol`, which run the workspace's build scripts
+and proc macros when `expand` is set. MCP clients may ask before calling these three. cargo-judge
+itself never modifies code. `explain_finding` explains the **rule**
 behind a finding (evidence class, preconditions, exclusions, verdict effect), not the individual
 occurrence, because the CLI has no per-finding explain command.

@@ -66,7 +66,7 @@ use crate::ingest::SourceFile;
 pub const DUPLICATE_RULE: &str = "duplicate-code";
 /// Bump when the duplication rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const DUPLICATE_RULE_REVISION: u32 = 4;
+pub const DUPLICATE_RULE_REVISION: u32 = 5;
 
 /// How aggressively two token spans must match to count as duplicates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -504,6 +504,13 @@ pub fn analyze_workspace_with_options<'a>(
     include_tests: bool,
 ) -> WorkspaceDuplication {
     let min_tokens = min_tokens.max(1);
+    let source_files: Vec<&SourceFile> = source_files.into_iter().collect();
+    let test_only = if include_tests {
+        HashSet::new()
+    } else {
+        let paths: Vec<PathBuf> = source_files.iter().map(|file| file.path.clone()).collect();
+        crate::rules::module_graph::cfg_test_module_files(&paths)
+    };
     let mut functions = Vec::new();
     let mut errors = Vec::new();
     let mut excluded_generated = 0;
@@ -514,7 +521,7 @@ pub fn analyze_workspace_with_options<'a>(
             excluded_generated += 1;
             continue;
         }
-        if !include_tests && is_test_source_path(&file.path) {
+        if !include_tests && (is_test_source_path(&file.path) || test_only.contains(&file.path)) {
             continue;
         }
         match collect_function_tokens(&file.path, min_tokens, include_tests, &mut cfg_builder) {
@@ -2702,5 +2709,38 @@ fn dup_two(x: i32) -> i32 {
         assert_eq!(err.to_string(), "src/lib.rs: failed to read file: boom");
         let no_reason = DuplicationError::MissingSuppressionReason(PathBuf::from("a.rs"), 1);
         assert!(std::error::Error::source(&no_reason).is_none());
+    }
+
+    #[test]
+    fn out_of_line_cfg_test_module_files_are_excluded_unless_include_tests() {
+        let dir = TempDir::new("dup-cfg-test-mod-file");
+        let lib = dir.join("lib.rs");
+        let helper = dir.join("test_util.rs");
+        let body = "let mut total = 0;\nfor i in 0..10 {\n    total += i;\n}\nif total > 0 {\n    total -= 1;\n}\ntotal";
+        std::fs::write(
+            &lib,
+            format!("#[cfg(test)]\nmod test_util;\n\npub fn prod() -> i32 {{\n{body}\n}}\n"),
+        )
+        .unwrap();
+        std::fs::write(&helper, format!("pub fn fixture() -> i32 {{\n{body}\n}}\n")).unwrap();
+
+        let files = authored([lib, helper]);
+        let without_tests = analyze_workspace_with_options(
+            files.iter(),
+            DupeMode::Mild,
+            DEFAULT_MIN_TOKENS,
+            false,
+            false,
+        );
+        assert!(without_tests.families.is_empty());
+
+        let with_tests = analyze_workspace_with_options(
+            files.iter(),
+            DupeMode::Mild,
+            DEFAULT_MIN_TOKENS,
+            false,
+            true,
+        );
+        assert_eq!(with_tests.families.len(), 1);
     }
 }

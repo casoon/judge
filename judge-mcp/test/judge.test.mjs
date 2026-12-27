@@ -89,9 +89,33 @@ test("missing binary (ENOENT) gives a clear message", () => {
   assert.match(error, /not found.*JUDGE_BINARY/s);
 });
 
-const realBinary =
-  process.env.JUDGE_REAL_BINARY ??
-  [resolve(here, "../../target/debug/cargo-judge"), resolve(here, "../../target/release/cargo-judge")].find(existsSync);
+function discoverBuiltBinary() {
+  const repoRoot = resolve(here, "../..");
+  const candidates = [
+    resolve(repoRoot, "target/debug/cargo-judge"),
+    resolve(repoRoot, "target/release/cargo-judge"),
+  ];
+  const meta = spawnSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  if (meta.status === 0 && meta.stdout) {
+    try {
+      const { target_directory } = JSON.parse(meta.stdout);
+      if (target_directory) {
+        candidates.push(
+          join(target_directory, "debug/cargo-judge"),
+          join(target_directory, "release/cargo-judge"),
+        );
+      }
+    } catch {
+      // Fall back to default target/ paths.
+    }
+  }
+  return candidates.find(existsSync);
+}
+
+const realBinary = process.env.JUDGE_REAL_BINARY ?? discoverBuiltBinary();
 
 test(
   "smoke: explain-rule against a real cargo-judge binary",
@@ -102,6 +126,29 @@ test(
     assert.ok(JSON.stringify(result.ok).includes("swallowed-result"));
   },
 );
+
+test("only tools that write or can run workspace code are not marked read-only", async () => {
+  const client = new Client({ name: "judge-mcp-test", version: "0.0.0" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve(here, "../dist/index.js")],
+      stderr: "ignore",
+    }),
+  );
+  try {
+    const { tools } = await client.listTools();
+    const notReadOnly = tools.filter((tool) => !tool.annotations.readOnlyHint);
+    assert.deepEqual(notReadOnly.map((tool) => tool.name).sort(), [
+      "dead_code",
+      "inspect_symbol",
+      "save_baseline",
+    ]);
+    assert.ok(notReadOnly.every((tool) => tool.annotations.destructiveHint));
+  } finally {
+    await client.close();
+  }
+});
 
 test(
   "smoke: every Fast Tier tool passes arguments the real CLI accepts",
@@ -139,9 +186,17 @@ test(
       assert.equal(delta.verdict, "pass");
       await run("analyze", { baseline: ".judge/baseline.json" });
       await run("health", { score: true, show_cascades: true, include_generated: true });
-      await run("dupes", { mode: "weak", min_tokens: 30, include_generated: true });
+      await run("dupes", {
+        mode: "weak",
+        min_tokens: 30,
+        include_generated: true,
+        include_tests: true,
+      });
       await run("explain_finding", { rule_id: "swallowed-result" });
+      await run("review", { command: "inspect" });
       await run("review", { command: "structure" });
+      await run("review", { command: "patterns" });
+      await run("review", { command: "principles" });
       assert.match((await run("review", { command: "boundaries" })).status, /no judge\.toml/);
     } finally {
       await client.close();

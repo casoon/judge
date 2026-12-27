@@ -45,7 +45,7 @@ pub(crate) fn run_dead_code(
 
     #[cfg(feature = "deep")]
     {
-        run_dead_code_deep(options, out)
+        judge::parse::with_parse_session(|| run_dead_code_deep(options, out)).0
     }
     #[cfg(not(feature = "deep"))]
     {

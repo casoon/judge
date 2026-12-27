@@ -82,11 +82,9 @@
 //! "item-level visibility only" simplification as `undocumented-public-item`,
 //! see [`crate::rules::api_surface`] module docs: a `pub fn` inside a private `mod`
 //! is still checked here as if it were reachable). `#[test]`-attributed
-//! functions are excluded directly; a `#[cfg(test)] mod tests { .. }` block
-//! is not tracked explicitly (this module doesn't walk module nesting, only
-//! individual function bodies via `crate::functions::walk_functions`), but
-//! its functions are almost never themselves `pub`, so the visibility filter
-//! already excludes nearly all of them in practice. A trait's default method
+//! functions and functions/items nested in `#[cfg(test)]` scopes are excluded,
+//! as are files under `tests/`/`benches/` and files reached only through a
+//! `#[cfg(test)] mod` declaration. A trait's default method
 //! (no visibility of its own) is never in scope — there is nothing to check
 //! it against.
 //!
@@ -185,7 +183,8 @@ use syn::visit::{self, Visit};
 use syn::{
     Attribute, BinOp, Block, Expr, ExprAssign, ExprCast, ExprIndex, ExprLit, ExprMacro,
     ExprMethodCall, ExprReference, ExprUnsafe, ImplItemFn, ItemConst, ItemFn, ItemImpl, ItemMod,
-    ItemStatic, Lit, Local, Pat, PatIdent, Stmt, StmtMacro, TraitItemFn, Type, Visibility,
+    ItemStatic, ItemTrait, Lit, Local, Pat, PatIdent, Stmt, StmtMacro, TraitItemFn, Type,
+    Visibility,
 };
 
 use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Severity};
@@ -206,7 +205,7 @@ use crate::rules::slop_text::{CommentSpan, extract_comments, has_adjacent_safety
 pub const UNSAFE_SURFACE_RULE: &str = "unsafe-surface";
 /// Bump when the unsafe-surface rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const UNSAFE_SURFACE_RULE_REVISION: u32 = 2;
+pub const UNSAFE_SURFACE_RULE_REVISION: u32 = 3;
 
 /// Rule id for a whole file's `unsafe`-block density/size (see todo.md §3.C
 /// "`unsafe`-Blockdichte/-Größe", module doc "`unsafe-density` scope"). A
@@ -215,7 +214,7 @@ pub const UNSAFE_SURFACE_RULE_REVISION: u32 = 2;
 pub const UNSAFE_DENSITY_RULE: &str = "unsafe-density";
 /// Bump when the unsafe-density rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const UNSAFE_DENSITY_RULE_REVISION: u32 = 1;
+pub const UNSAFE_DENSITY_RULE_REVISION: u32 = 2;
 
 /// `unsafe_density` (sum of every `unsafe { .. }` block's own line count,
 /// divided by the file's total lines of code) above which `unsafe-density`
@@ -239,7 +238,7 @@ pub const INTEGER_CAST_RISK_RULE: &str = "integer-cast-risk";
 /// Bump when the integer-cast-risk rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz"). v2 (2026-07-24, GitHub issue #9): added the
 /// clamp-guard exemption (see module doc and `is_clamped_immediately`).
-pub const INTEGER_CAST_RISK_RULE_REVISION: u32 = 2;
+pub const INTEGER_CAST_RISK_RULE_REVISION: u32 = 3;
 
 /// Rule id for a panic-shaped construct (`.unwrap()`, `.expect(..)`,
 /// `panic!(..)`, or an indexing expression) on a `pub` path (see todo.md §F,
@@ -250,7 +249,7 @@ pub const PANIC_IN_LIB_RULE: &str = "panic-in-lib";
 /// indexing's `evidence.kind` by index-operand shape (see module doc and
 /// `classify_index_kind`). v3 (GitHub issue #42): `v[x % v.len()]` after an
 /// early-return emptiness guard is exempt (see `nonempty_guards`).
-pub const PANIC_IN_LIB_RULE_REVISION: u32 = 4;
+pub const PANIC_IN_LIB_RULE_REVISION: u32 = 5;
 
 /// Rule id for a string literal matching a known secret-provider pattern, or
 /// bound to a suspiciously-named `let`/`const`/`static` with high entropy
@@ -371,6 +370,9 @@ pub fn analyze_file(path: &Path) -> Result<Vec<Finding>, SecurityError> {
 
     let mut findings = Vec::new();
     walk_functions(ast, |site| {
+        if site.is_test_context {
+            return;
+        }
         let mut unsafe_visitor = UnsafeVisitor {
             file: path,
             item_path: &site.qualified_name,
@@ -388,7 +390,7 @@ pub fn analyze_file(path: &Path) -> Result<Vec<Finding>, SecurityError> {
         cast_visitor.visit_block(site.block);
         findings.append(&mut cast_visitor.findings);
 
-        if is_public_and_not_test(site.vis, site.attrs) {
+        if matches!(site.vis, Some(Visibility::Public(_))) {
             let mut panic_visitor = PanicVisitor {
                 file: path,
                 item_path: &site.qualified_name,
@@ -417,14 +419,6 @@ pub fn analyze_file(path: &Path) -> Result<Vec<Finding>, SecurityError> {
     Ok(findings)
 }
 
-/// Whether `panic-in-lib` is in scope for a function with this written
-/// visibility and attributes (see module doc "`panic-in-lib` scope"): its
-/// own visibility must be exactly `pub` (`None` — a trait default method —
-/// is never in scope), and it must not itself be `#[test]`-attributed.
-fn is_public_and_not_test(vis: Option<&Visibility>, attrs: &[Attribute]) -> bool {
-    matches!(vis, Some(Visibility::Public(_))) && !has_test_attr(attrs)
-}
-
 /// Runs [`analyze_file`] over every file in `source_files` and aggregates the
 /// results. Generated files are skipped unless `include_generated` is set
 /// (see todo.md §3.A), matching [`crate::rules::slop::analyze_workspace`]'s
@@ -444,20 +438,17 @@ pub fn analyze_workspace<'a>(
             report.excluded_generated += 1;
             continue;
         }
-        if test_only.contains(&file.path) {
+        if test_only.contains(&file.path) || is_test_source_path(&file.path) {
             continue;
         }
         match analyze_file(&file.path) {
             Ok(mut findings) => {
-                // Integration tests, benches, examples and `build.rs` are no
-                // library code, and test files hold no real credentials.
+                // Integration tests and benches were skipped above; examples and
+                // `build.rs` are still scanned for secrets/unsafe/casts, but are
+                // not library code for `panic-in-lib`.
                 let is_library_code =
                     classify_domain(package_relative_path(&file.path)) == UsageDomain::Normal;
-                let is_test_code = is_test_source_path(&file.path);
-                findings.retain(|finding| {
-                    (is_library_code || finding.rule != PANIC_IN_LIB_RULE)
-                        && (!is_test_code || finding.rule != HARDCODED_SECRET_RULE)
-                });
+                findings.retain(|finding| is_library_code || finding.rule != PANIC_IN_LIB_RULE);
                 report.findings.append(&mut findings);
             }
             Err(err) => report.errors.push(err),
@@ -640,6 +631,54 @@ struct UnsafeBlockSizeVisitor {
 }
 
 impl<'ast> Visit<'ast> for UnsafeBlockSizeVisitor {
+    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+        if !attrs_have_cfg_test(&node.attrs) {
+            visit::visit_item_mod(self, node);
+        }
+    }
+
+    fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        if !attrs_have_cfg_test(&node.attrs) {
+            visit::visit_item_impl(self, node);
+        }
+    }
+
+    fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
+        if !attrs_have_cfg_test(&node.attrs) {
+            visit::visit_item_trait(self, node);
+        }
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        if !attrs_have_cfg_test(&node.attrs) && !has_test_attr(&node.attrs) {
+            visit::visit_item_fn(self, node);
+        }
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
+        if !attrs_have_cfg_test(&node.attrs) && !has_test_attr(&node.attrs) {
+            visit::visit_impl_item_fn(self, node);
+        }
+    }
+
+    fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
+        if !attrs_have_cfg_test(&node.attrs) && !has_test_attr(&node.attrs) {
+            visit::visit_trait_item_fn(self, node);
+        }
+    }
+
+    fn visit_item_const(&mut self, node: &'ast ItemConst) {
+        if !attrs_have_cfg_test(&node.attrs) {
+            visit::visit_item_const(self, node);
+        }
+    }
+
+    fn visit_item_static(&mut self, node: &'ast ItemStatic) {
+        if !attrs_have_cfg_test(&node.attrs) {
+            visit::visit_item_static(self, node);
+        }
+    }
+
     /// Records this block's own line count but does not descend into it — a
     /// lexically nested `unsafe { .. }` block found inside another one would
     /// otherwise have its lines counted twice (see module doc).
@@ -2068,5 +2107,27 @@ mod tests {
             "security-secret-doc-comment-not-leaked",
         );
         assert!(rule_findings(&findings, HARDCODED_SECRET_RULE).is_empty());
+    }
+
+    #[test]
+    fn inline_cfg_test_items_are_excluded_from_all_security_rules() {
+        let findings = findings_for(
+            r#"
+#[cfg(test)]
+mod tests {
+    pub fn helper(x: Option<i64>) -> i32 {
+        unsafe { std::hint::unreachable_unchecked(); }
+        x.unwrap() as i32
+    }
+
+    #[test]
+    fn check() {
+        let _ = helper(Some(1)) as u8;
+    }
+}
+"#,
+            "security-inline-cfg-test-excluded",
+        );
+        assert!(findings.is_empty(), "unexpected findings: {findings:?}");
     }
 }

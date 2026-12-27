@@ -9,15 +9,18 @@ versions were published on crates.io.
 ### Changed
 
 - **Contributors:** the crate is published to crates.io from a tag workflow (`release-crates.yml`) through Trusted Publishing, after approval in the `crates-io` environment.
-- **health, patterns, principles:** each source file is now read and parsed once per run (about 3–4× faster on this repository); output is unchanged.
+- **health, patterns, principles, map, structure, complexity, dead-code:** each source file is now read and parsed once per run (about 3–4× faster on this repository); output is unchanged.
+- **judge-mcp:** `dupes` accepts `include_tests`, `dead_code` and `inspect_symbol` accept `expand` and are no longer marked read-only, because `expand` runs workspace code, and `review` also covers `inspect`, `patterns` and `principles`.
 - **Pages:** the project site uses the current shared theme (0.30.4).
 - **Pages:** the footer links the matching CASOON service page.
 - **Project site:** examples and the start-page terminal scene show judge 0.8.0 output on its own source tree (theme 0.17.1).
 
 ### Fixed
 
+- **api:** the terminal report prints separate `undocumented public items` and `semver hazards` counts and includes the rule id on every finding line; out-of-line `#[cfg(test)] mod` files are no longer counted as public API.
+- **assertion-free-test:** a `#[test]` function delegating to an intra-file helper that itself contains an assertion path is no longer reported.
 - **Baselines:** a new finding is reported as introduced even when another finding of the same rule and file was fixed in the same change; it used to count as unchanged and pass the verdict. Baselines saved from now on also record the item of each finding (`item_path`). Details: [Compare](https://casoon.github.io/judge/docs/guides/baselines-and-ci/#compare).
-- **boundaries:** `--config` with a path that does not exist exits with 2 instead of reporting that there is nothing to check.
+- **boundaries:** `--config` with a path that does not exist exits with 2 instead of reporting that there is nothing to check, and `--graph` rejects `--format`, `--output` and baseline flags instead of ignoring them.
 - **CLI:** `--save-baseline` together with `--baseline` (and `--save-pattern-baseline` with `--pattern-baseline`) is a usage error; it used to skip the comparison, overwrite the baseline and exit with 0.
 - **dead-code:** a `pub` type, const or static used inside its own crate is no longer reported as unused, and private helpers called only from trait impls are no longer reported in binaries and unpublished crates.
 - **dead-trait-impl:** calls inside macros such as `println!`, calls by path (`Type::method()`) and calls through `dyn Trait` count as use of an impl.
@@ -26,11 +29,12 @@ versions were published on crates.io.
 - **dupes:** `--mode strict` no longer crashes on, or compares the wrong text of, a file that starts with a byte order mark or a shebang.
 - **dupes:** clones between functions of one name in the same file, such as several `impl From<_>` blocks of one type, are found.
 - **dupes, patterns:** `level = "off"` in `judge.toml` also hides the clone families in `dupes` and the candidates in `patterns`.
+- **dupes, map:** out-of-line `#[cfg(test)] mod` files are treated as test code like inline `#[cfg(test)]` modules.
 - **explain:** `--why-live` finds a function in a file module by its full path (`my_crate::parser::parse`, `crate::parser::parse`); it used to report that no such function exists.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.
 - **mutation-survivor:** `--mutants-json` also reads reports whose mutants have no `name`, and a survivor in a file that no longer exists is listed as an analysis error instead of ending the run with 2.
-- **panic-in-lib, api-surface, hardcoded-secret:** helper files under `tests/` and `benches/` are no longer treated as library code; for `panic-in-lib` and `api-surface` the same holds for `examples/` and `build.rs`.
+- **panic-in-lib, unsafe-surface, unsafe-density, integer-cast-risk, api-surface, hardcoded-secret:** `#[test]` functions, inline `#[cfg(test)]` items and files under `tests/` or `benches/` are excluded consistently across security rules; for `panic-in-lib` and `api-surface` the same holds for `examples/` and `build.rs`.
 - **principles:** calling a function of the same name on another type (`HashMap::new()` in `Cache::new`, `self.map.len()` in `len`) is no longer reported as unbounded recursion, and `parse-dont-validate` checks every parameter instead of stopping at the first non-primitive one.
 - **unlinked-file:** a module next to a target root (`mod common;` in `tests/it.rs`, `mod args;` in `src/bin/tool.rs`) is resolved instead of reported.
 - **unsafe-surface:** a `// SAFETY:` comment that wraps over several lines is recognized, and `/*` or `//` inside a string literal no longer hides or invents comments (also for the comment rules and `swallowed-result`).

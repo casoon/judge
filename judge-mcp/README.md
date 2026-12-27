@@ -62,18 +62,20 @@ The server speaks MCP over stdio.
 |---|---|
 | `analyze` | bare `cargo-judge --format json` |
 | `health` | `cargo-judge health --format json [--score]` |
-| `dupes` | `cargo-judge dupes --format json [--mode ...]` |
-| `dead_code` | `cargo-judge dead-code --format json` (needs a `--features deep` build) |
+| `dupes` | `cargo-judge dupes --format json [--mode ...] [--include-tests]` |
+| `dead_code` | `cargo-judge dead-code --format json [--include-tests] [--expand]` (needs a `--features deep` build) |
 | `explain_finding` | `cargo-judge explain-rule <rule-id> --format json` |
-| `inspect_symbol` | `cargo-judge explain <item-path> --why-live --format json` (needs a `--features deep` build) |
+| `inspect_symbol` | `cargo-judge explain <item-path> --why-live --format json [--include-tests] [--expand]` (needs a `--features deep` build) |
 | `fix_preview` | `cargo-judge fix-preview <pattern-id> --format json` |
-| `review` | `cargo-judge <structure\|complexity\|refactor\|api\|api-surface\|errors\|tests\|unsafe\|slop\|deps\|boundaries\|module-graph\|map> --format json` |
+| `review` | `cargo-judge <inspect\|structure\|complexity\|refactor\|api\|api-surface\|errors\|tests\|unsafe\|slop\|deps\|boundaries\|module-graph\|map\|patterns\|principles> --format json` |
 | `compare` | `cargo-judge compare <path> --format json` |
 | `save_baseline` | `cargo-judge [health\|dupes\|dead-code] --save-baseline --format json` |
 
 Every tool is read-only (`readOnlyHint: true`) except `save_baseline`, which
-writes a baseline file under `.judge/` in the analyzed workspace and is marked
-accordingly. `cargo-judge` never modifies source code.
+writes a baseline file under `.judge/` in the analyzed workspace, and
+`dead_code` and `inspect_symbol`, which run the workspace's build scripts and
+proc macros when `expand` is set. These three are marked accordingly.
+`cargo-judge` itself never modifies source code.
 
 ### Naming deviation: `explain_finding`
 

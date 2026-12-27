@@ -130,6 +130,17 @@ pub fn with_parse_session<T>(run: impl FnOnce() -> T) -> (T, ParseSummary) {
     (result, session.map(|s| s.summary).unwrap_or_default())
 }
 
+/// Runs `run` inside an existing parse session when one is already active on
+/// this thread, or opens a temporary one for the duration of `run`.
+pub(crate) fn ensure_parse_session<T>(run: impl FnOnce() -> T) -> T {
+    let already_active = SESSION.with(|session| session.borrow().is_some());
+    if already_active {
+        run()
+    } else {
+        with_parse_session(run).0
+    }
+}
+
 /// Reads and parses `path` — once per session, or on every call outside one.
 pub(crate) fn read_and_parse(path: &Path) -> Result<Rc<ParsedSource>, ParseFailure> {
     let cached = SESSION.with(|session| {

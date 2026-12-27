@@ -25,7 +25,8 @@ const server = new McpServer(
       "Thin adapter over the cargo-judge CLI. Computes no findings itself; " +
       "every tool call runs cargo-judge as a subprocess and returns its --format json " +
       "output. All tools are read-only except save_baseline, which writes a baseline " +
-      "file into the analyzed workspace. cargo-judge's exit code convention: 0 = clean, 1 = findings present " +
+      "file into the analyzed workspace, and dead_code and inspect_symbol with expand, which run " +
+      "the workspace's build scripts and proc macros. cargo-judge's exit code convention: 0 = clean, 1 = findings present " +
       "(a normal result, not an error), 2 = real analyzer/config error (surfaced as a " +
       "tool error). judge-mcp is optional: it is neither an install nor a runtime " +
       "requirement of judge itself.",
@@ -148,6 +149,10 @@ const DupesInputSchema = {
     .describe("Minimum span length in tokens for a clone family (--min-tokens)."),
   baseline: z.string().optional().describe("Path to a saved baseline to compare against."),
   include_generated: z.boolean().optional().describe("Analyze generated files too."),
+  include_tests: z
+    .boolean()
+    .optional()
+    .describe("Include test-only functions and integration-test targets (--include-tests)."),
 };
 
 server.registerTool(
@@ -160,12 +165,13 @@ server.registerTool(
     inputSchema: DupesInputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
-  async ({ workspace_root, mode, min_tokens, baseline, include_generated }) => {
+  async ({ workspace_root, mode, min_tokens, baseline, include_generated, include_tests }) => {
     const args: string[] = ["dupes"];
     if (mode) args.push("--mode", mode);
     if (min_tokens !== undefined) args.push("--min-tokens", String(min_tokens));
     if (baseline) args.push("--baseline", baseline);
     if (include_generated) args.push("--include-generated");
+    if (include_tests) args.push("--include-tests");
     args.push("--format", "json");
     return callJudge(args, workspace_root);
   },
@@ -180,6 +186,12 @@ const DeadCodeInputSchema = {
     .boolean()
     .optional()
     .describe("Count a #[test]-only reference as usage (--include-tests)."),
+  expand: z
+    .boolean()
+    .optional()
+    .describe(
+      "Expand proc macros and load build-script outputs (--expand). Executes workspace build scripts.",
+    ),
   baseline: z.string().optional().describe("Path to a saved baseline to compare against."),
 };
 
@@ -192,14 +204,17 @@ server.registerTool(
       "references, unreachable from any detected entry point. Requires a cargo-judge " +
       "binary built with `--features deep` (the Deep Tier); if the configured " +
       "JUDGE_BINARY was built without that feature, judge itself reports an error and " +
-      "this tool passes that error through unchanged. Read-only; computes nothing " +
-      "itself, only forwards judge's own JSON report.",
+      "this tool passes that error through unchanged. Read-only unless `expand` is set, " +
+      "which executes workspace code; computes nothing itself, only forwards judge's own " +
+      "JSON report.",
     inputSchema: DeadCodeInputSchema,
-    annotations: { readOnlyHint: true, destructiveHint: false },
+    // `expand` runs the build scripts and proc macros of the workspace.
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
-  async ({ workspace_root, include_tests, baseline }) => {
+  async ({ workspace_root, include_tests, expand, baseline }) => {
     const args: string[] = ["dead-code"];
     if (include_tests) args.push("--include-tests");
+    if (expand) args.push("--expand");
     if (baseline) args.push("--baseline", baseline);
     args.push("--format", "json");
     return callJudge(args, workspace_root);
@@ -267,6 +282,12 @@ const InspectSymbolInputSchema = {
     .boolean()
     .optional()
     .describe("Count a #[test]-only call as reaching the item (--include-tests)."),
+  expand: z
+    .boolean()
+    .optional()
+    .describe(
+      "Expand proc macros and load build-script outputs (--expand). Executes workspace build scripts.",
+    ),
 };
 
 server.registerTool(
@@ -279,15 +300,17 @@ server.registerTool(
       "recognized entry point to the given item, with each edge classified " +
       "static/dynamic/macro/generated/unknown. Requires a cargo-judge binary built with " +
       "`--features deep`; if unavailable, judge itself reports an error and this tool " +
-      "passes it through unchanged. Read-only; computes nothing itself, only forwards " +
-      "judge's own JSON output.",
+      "passes it through unchanged. Read-only unless `expand` is set, which executes " +
+      "workspace code; computes nothing itself, only forwards judge's own JSON output.",
     inputSchema: InspectSymbolInputSchema,
-    annotations: { readOnlyHint: true, destructiveHint: false },
+    // `expand` runs the build scripts and proc macros of the workspace.
+    annotations: { readOnlyHint: false, destructiveHint: true },
   },
-  async ({ workspace_root, item_path, why_live, include_tests }) => {
+  async ({ workspace_root, item_path, why_live, include_tests, expand }) => {
     const args: string[] = ["explain", item_path];
     if (why_live) args.push("--why-live");
     if (include_tests) args.push("--include-tests");
+    if (expand) args.push("--expand");
     args.push("--format", "json");
     return callJudge(args, workspace_root);
   },
@@ -324,6 +347,7 @@ server.registerTool(
 // review -> `cargo-judge <command> --format json` for the focused read-only views
 // ---------------------------------------------------------------------------
 const REVIEW_COMMANDS = [
+  "inspect",
   "structure",
   "complexity",
   "refactor",
@@ -337,6 +361,8 @@ const REVIEW_COMMANDS = [
   "boundaries",
   "module-graph",
   "map",
+  "patterns",
+  "principles",
 ] as const;
 
 server.registerTool(

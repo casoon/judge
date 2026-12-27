@@ -120,7 +120,7 @@ pub const EMPTY_IMPL_RULE_REVISION: u32 = 1;
 /// Rule id for a `#[test]` fn (without `#[should_panic]`) whose body has no
 /// visible assertion path (see todo.md §G2).
 pub const ASSERTION_FREE_TEST_RULE: &str = "assertion-free-test";
-pub const ASSERTION_FREE_TEST_RULE_REVISION: u32 = 1;
+pub const ASSERTION_FREE_TEST_RULE_REVISION: u32 = 2;
 
 /// Rule id for `assert!(true)` / `assert_eq!(x, x)` (see todo.md §G2).
 pub const TAUTOLOGICAL_TEST_RULE: &str = "tautological-test";
@@ -221,6 +221,7 @@ pub fn analyze_file(
     )?;
     let (source, ast) = (&parsed.source, &parsed.ast);
 
+    let (known_fns, asserting_fns) = intra_file_asserting_functions(ast);
     let mut visitor = SlopVisitor {
         file: path,
         path: Vec::new(),
@@ -233,6 +234,8 @@ pub fn analyze_file(
         drop_impl_stack: Vec::new(),
         in_drop_drop_body: false,
         documented_lines: documented_lines(source),
+        known_fns,
+        asserting_fns,
     };
     visitor.visit_file(ast);
     let mut findings = visitor.findings;
@@ -355,6 +358,11 @@ struct SlopVisitor<'a> {
     /// Lines a `let _ = ...;` starting on them counts as documented for
     /// `swallowed-result` (see [`documented_lines`]).
     documented_lines: std::collections::HashSet<usize>,
+    /// All function/method qualified names discovered in this file, plus the
+    /// subset that syntactically contain (directly or transitively within
+    /// this file) an assertion path.
+    known_fns: std::collections::HashSet<String>,
+    asserting_fns: std::collections::HashSet<String>,
 }
 
 impl SlopVisitor<'_> {
@@ -470,7 +478,8 @@ impl SlopVisitor<'_> {
     }
 
     /// A `#[test]` fn (without `#[should_panic]`) whose body has no visible
-    /// assertion path (see todo.md §G2 `assertion-free-test`).
+    /// assertion path, either directly or through an intra-file helper
+    /// function that itself contains one (see todo.md §G2 `assertion-free-test`).
     fn check_assertion_free_test(&mut self, node: &ItemFn) {
         if !has_test_attr(&node.attrs)
             || node
@@ -480,13 +489,14 @@ impl SlopVisitor<'_> {
         {
             return;
         }
-        let returns_result = returns_result_type(&node.sig.output);
-        let mut scanner = AssertionScanner {
-            found: false,
-            returns_result,
-        };
-        scanner.visit_block(&node.block);
-        if !scanner.found {
+        let scope = &self.path[..self.path.len().saturating_sub(1)];
+        if !fn_body_asserts(
+            &node.sig,
+            &node.block,
+            scope,
+            &self.known_fns,
+            &self.asserting_fns,
+        ) {
             let item_path = self.current_item_path();
             self.record(
                 ASSERTION_FREE_TEST_RULE,
@@ -1558,19 +1568,193 @@ fn signature_tokens(sig: &syn::Signature) -> std::collections::HashSet<String> {
     tokens
 }
 
-/// Nested scanner run over a `#[test]` fn's body to find a visible assertion
-/// path (see todo.md §G2 `assertion-free-test`). Recurses into closures like
-/// any other `Visit` implementation, so an assert-free closure body still
-/// counts as "no assertion found" rather than being skipped.
+/// Computes `(known_fns, asserting_fns)` across all function-like items in
+/// `ast`: `asserting_fns` is the transitive closure of intra-file functions
+/// that execute a visible assertion (an assertion macro, `.unwrap()`/`.expect()`,
+/// `?` on a `Result`-returning signature, or a call to another intra-file
+/// function in `asserting_fns`).
+fn intra_file_asserting_functions(
+    ast: &syn::File,
+) -> (
+    std::collections::HashSet<String>,
+    std::collections::HashSet<String>,
+) {
+    struct FnEntry {
+        qualified_name: String,
+        scope: Vec<String>,
+        direct_assert: bool,
+        raw_calls: Vec<Vec<String>>,
+    }
+
+    let mut entries = Vec::new();
+    let mut known_fns = std::collections::HashSet::new();
+    crate::functions::walk_functions(ast, |site| {
+        let mut parts: Vec<String> = site
+            .qualified_name
+            .split("::")
+            .map(str::to_string)
+            .collect();
+        parts.pop();
+        let mut scanner = AssertionScanner::new(returns_result_type(&site.sig.output));
+        scanner.collect_param_locals(site.sig);
+        scanner.visit_block(site.block);
+        known_fns.insert(site.qualified_name.clone());
+        entries.push(FnEntry {
+            qualified_name: site.qualified_name,
+            scope: parts,
+            direct_assert: scanner.found,
+            raw_calls: scanner.raw_calls,
+        });
+    });
+
+    let mut asserting = std::collections::HashSet::new();
+    for entry in &entries {
+        if entry.direct_assert {
+            asserting.insert(entry.qualified_name.clone());
+        }
+    }
+
+    loop {
+        let mut changed = false;
+        for entry in &entries {
+            if asserting.contains(&entry.qualified_name) {
+                continue;
+            }
+            let calls_asserting = entry.raw_calls.iter().any(|segs| {
+                resolve_intra_file_callee(&entry.scope, segs, &known_fns)
+                    .is_some_and(|target| asserting.contains(&target))
+            });
+            if calls_asserting {
+                asserting.insert(entry.qualified_name.clone());
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    (known_fns, asserting)
+}
+
+fn resolve_intra_file_callee(
+    scope: &[String],
+    segs: &[String],
+    known_fns: &std::collections::HashSet<String>,
+) -> Option<String> {
+    if segs.is_empty() {
+        return None;
+    }
+    let join_with = |prefix: &[String], tail: &[String]| -> Option<String> {
+        if tail.is_empty() {
+            return None;
+        }
+        let candidate = if prefix.is_empty() {
+            tail.join("::")
+        } else {
+            format!("{}::{}", prefix.join("::"), tail.join("::"))
+        };
+        known_fns.contains(&candidate).then_some(candidate)
+    };
+
+    if segs[0] == "self" {
+        return join_with(scope, &segs[1..]);
+    }
+    if segs[0] == "crate" {
+        return join_with(&[], &segs[1..]);
+    }
+    let super_count = segs.iter().take_while(|seg| *seg == "super").count();
+    if super_count > 0 {
+        if super_count > scope.len() {
+            return None;
+        }
+        return join_with(&scope[..scope.len() - super_count], &segs[super_count..]);
+    }
+
+    join_with(scope, segs).or_else(|| join_with(&[], segs))
+}
+
+fn fn_body_asserts(
+    sig: &syn::Signature,
+    block: &Block,
+    scope: &[String],
+    known_fns: &std::collections::HashSet<String>,
+    asserting_fns: &std::collections::HashSet<String>,
+) -> bool {
+    let mut scanner = AssertionScanner::new(returns_result_type(&sig.output));
+    scanner.collect_param_locals(sig);
+    scanner.visit_block(block);
+    scanner.found
+        || scanner.raw_calls.iter().any(|segs| {
+            resolve_intra_file_callee(scope, segs, known_fns)
+                .is_some_and(|target| asserting_fns.contains(&target))
+        })
+}
+
+/// Nested scanner run over a function body to find a visible assertion path
+/// (see todo.md §G2 `assertion-free-test`). Recurses into closures like any
+/// other `Visit` implementation, so an assert-free closure body still counts
+/// as "no assertion found" rather than being skipped, while skipping nested
+/// `fn` item declarations (which only execute if called).
 struct AssertionScanner {
     found: bool,
     /// Whether the enclosing fn's return type is `Result<..>` — a bare `?`
     /// only counts as "the assertion" when the fn can actually propagate an
     /// `Err` out as a test failure.
     returns_result: bool,
+    /// Local variable/parameter names bound so far, so a local closure call
+    /// `closure()` never resolves to an outer `fn closure()`.
+    locals: std::collections::HashSet<String>,
+    /// Unshadowed path calls (`foo()`, `super::check()`, `Helper::assert_ok()`)
+    /// collected for intra-file helper resolution.
+    raw_calls: Vec<Vec<String>>,
+}
+
+impl AssertionScanner {
+    fn new(returns_result: bool) -> Self {
+        Self {
+            found: false,
+            returns_result,
+            locals: std::collections::HashSet::new(),
+            raw_calls: Vec::new(),
+        }
+    }
+
+    fn collect_param_locals(&mut self, sig: &syn::Signature) {
+        for input in &sig.inputs {
+            if let syn::FnArg::Typed(pat_type) = input {
+                self.visit_pat(&pat_type.pat);
+            }
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for AssertionScanner {
+    fn visit_item_fn(&mut self, _node: &'ast ItemFn) {}
+
+    fn visit_pat_ident(&mut self, node: &'ast syn::PatIdent) {
+        self.locals.insert(node.ident.to_string());
+        visit::visit_pat_ident(self, node);
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        if let Expr::Path(expr_path) = node.func.as_ref()
+            && expr_path.qself.is_none()
+        {
+            let segs: Vec<String> = expr_path
+                .path
+                .segments
+                .iter()
+                .map(|seg| seg.ident.to_string())
+                .collect();
+            let shadowed_by_local = segs.len() == 1 && self.locals.contains(&segs[0]);
+            if !segs.is_empty() && !shadowed_by_local {
+                self.raw_calls.push(segs);
+            }
+        }
+        visit::visit_expr_call(self, node);
+    }
+
     fn visit_macro(&mut self, mac: &'ast Macro) {
         const ASSERT_MACROS: [&str; 16] = [
             "assert",
@@ -2320,6 +2504,47 @@ fn f(r: Result<i32, ()>) {
             "slop-assertion-free-pretty-assertions",
         );
         assert!(rule_findings(&findings, ASSERTION_FREE_TEST_RULE).is_empty());
+    }
+
+    #[test]
+    fn test_delegating_to_intra_file_asserting_helper_is_not_flagged() {
+        let findings = findings_for(
+            r#"
+fn root_helper(x: i32) {
+    assert_eq!(x, 2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_case(x: i32) {
+        root_helper(x);
+    }
+
+    fn setup_only(x: i32) -> i32 {
+        x + 1
+    }
+
+    #[test]
+    fn delegates_to_asserting_helper() {
+        check_case(setup_only(1));
+    }
+
+    #[test]
+    fn calls_only_non_asserting_helper() {
+        let _ = setup_only(1);
+    }
+}
+"#,
+            "slop-assertion-free-intra-file-helper",
+        );
+        let hits = rule_findings(&findings, ASSERTION_FREE_TEST_RULE);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(
+            hits[0].location.item_path,
+            "tests::calls_only_non_asserting_helper"
+        );
     }
 
     #[test]
