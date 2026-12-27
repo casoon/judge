@@ -27,6 +27,7 @@ versions were published on crates.io.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.
 - **panic-in-lib, api-surface, hardcoded-secret:** helper files under `tests/` and `benches/` are no longer treated as library code; for `panic-in-lib` and `api-surface` the same holds for `examples/` and `build.rs`.
+- **principles:** calling a function of the same name on another type (`HashMap::new()` in `Cache::new`, `self.map.len()` in `len`) is no longer reported as unbounded recursion, and `parse-dont-validate` checks every parameter instead of stopping at the first non-primitive one.
 - **unlinked-file:** a module next to a target root (`mod common;` in `tests/it.rs`, `mod args;` in `src/bin/tool.rs`) is resolved instead of reported.
 - **unsafe-surface:** a `// SAFETY:` comment that wraps over several lines is recognized, and `/*` or `//` inside a string literal no longer hides or invents comments (also for the comment rules and `swallowed-result`).
 - **Workspace scan:** files of a nested package with its own `Cargo.toml`, such as an excluded `fuzz/` directory, are no longer attributed to the enclosing crate.
