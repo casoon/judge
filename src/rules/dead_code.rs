@@ -2441,7 +2441,7 @@ pub static DEAD_STATIC: i32 = 2;
     }
 
     #[test]
-    fn a_pub_type_or_const_used_only_in_its_own_crate_is_not_flagged() {
+    fn pub_types_and_consts_are_judged_by_references_in_their_own_crate() {
         let dir = TempDir::new("dead-code-own-crate-types");
         let workspace = load_single_crate_workspace(
             &dir,
@@ -2449,32 +2449,12 @@ pub static DEAD_STATIC: i32 = 2;
     pub limit: usize,
 }
 pub const LIMIT: usize = 3;
+pub const FIXTURE: usize = 3;
 pub struct NeverNamed;
 
 pub fn settings() -> Settings {
     Settings { limit: LIMIT }
 }
-"#,
-        );
-
-        let report = analyze_workspace(&workspace, true).unwrap();
-        let names: HashSet<&str> = report
-            .findings
-            .iter()
-            .map(|f| f.location.item_path.as_str())
-            .collect();
-
-        assert!(!names.contains("Settings"), "{names:?}");
-        assert!(!names.contains("LIMIT"), "{names:?}");
-        assert!(names.contains("NeverNamed"), "{names:?}");
-    }
-
-    #[test]
-    fn a_pub_const_named_only_in_a_test_is_flagged_test_only_pub() {
-        let dir = TempDir::new("dead-code-test-only-const");
-        let workspace = load_single_crate_workspace(
-            &dir,
-            r#"pub const FIXTURE: usize = 3;
 
 #[cfg(test)]
 mod tests {
@@ -2487,15 +2467,19 @@ mod tests {
         );
 
         let report = analyze_workspace(&workspace, false).unwrap();
-
-        assert!(
+        let rules_for = |name: &str| -> Vec<&str> {
             report
                 .findings
                 .iter()
-                .any(|f| f.rule == TEST_ONLY_PUB_RULE && f.location.item_path == "FIXTURE"),
-            "{:?}",
-            report.findings
-        );
+                .filter(|f| f.location.item_path == name)
+                .map(|f| f.rule.as_str())
+                .collect()
+        };
+
+        assert!(rules_for("Settings").is_empty(), "{:?}", report.findings);
+        assert!(rules_for("LIMIT").is_empty(), "{:?}", report.findings);
+        assert!(rules_for("FIXTURE").contains(&TEST_ONLY_PUB_RULE));
+        assert_eq!(rules_for("NeverNamed"), [UNUSED_PUB_API_RULE]);
     }
 
     #[test]

@@ -1181,6 +1181,8 @@ edition = "2021"
             "pub mod retry;\npub fn helper() -> i32 {\n    3\n}\n",
             "fn main() {\n    why_live_fixture::retry::backoff();\n    why_live_fixture::helper();\n}\n",
         );
+        let ctx = DeepContext::load(&workspace.root).unwrap();
+        let why_live = |path| why_live_in(&ctx, &workspace, path, false);
 
         for path in [
             "backoff",
@@ -1191,15 +1193,15 @@ edition = "2021"
             // The root function, not the one in `retry`.
             "crate::helper",
         ] {
-            let result = why_live(&workspace, path, false).unwrap();
+            let result = why_live(path).unwrap();
             assert!(matches!(result, WhyLive::Path(_)), "{path}: {result:?}");
         }
         assert!(matches!(
-            why_live(&workspace, "helper", false).unwrap_err(),
+            why_live("helper").unwrap_err(),
             ReachabilityError::AmbiguousItem(_, _)
         ));
         assert!(matches!(
-            why_live(&workspace, "crate::retry::helper", false).unwrap(),
+            why_live("crate::retry::helper").unwrap(),
             WhyLive::NotReachable
         ));
     }
