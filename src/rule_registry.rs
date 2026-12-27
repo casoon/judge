@@ -1281,7 +1281,7 @@ pub fn can_cancel(status: &OrderStatus, refund_issued: bool) -> bool {
         id: "yanked-dependency",
         evidence_class: EvidenceClass::ExternalMeasurement,
         preconditions: "Requires `cargo judge deps --check-crates-io` (opt-in network access to the crates.io sparse index). Runs its own full, non-`--no-deps` `cargo metadata` resolve to see actual resolved versions, not just declared requirements — see `crate::rules::slopsquat::analyze_yanked_dependencies`.",
-        exclusions: "Checked against every resolved, non-workspace-member package (direct and transitive), not just directly declared dependencies — distinct from `phantom-version`, which checks whether the declared *requirement* has any non-yanked satisfying version at all. A snapshot at lookup time — a publisher un-yanking a version moments after the check ran is indistinguishable from one that was never yanked.",
+        exclusions: "Checked against every package resolved from crates.io (direct and transitive), not just directly declared dependencies; path, git and alternate-registry packages are never looked up — distinct from `phantom-version`, which checks whether the declared *requirement* has any non-yanked satisfying version at all. A snapshot at lookup time — a publisher un-yanking a version moments after the check ran is indistinguishable from one that was never yanked.",
         allowed_wording: EXTERNAL_MEASUREMENT_WORDING,
         verdict_effect: VerdictEffect::Gating,
         example: Some(RuleExample {

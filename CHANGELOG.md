@@ -33,6 +33,7 @@ versions were published on crates.io.
 - **unsafe-surface:** a `// SAFETY:` comment that wraps over several lines is recognized, and `/*` or `//` inside a string literal no longer hides or invents comments (also for the comment rules and `swallowed-result`).
 - **Workspace scan:** files of a nested package with its own `Cargo.toml`, such as an excluded `fuzz/` directory, are no longer attributed to the enclosing crate.
 - **workspace-dep-drift:** several requirements for one dependency within a single crate are no longer reported as drift.
+- **yanked-dependency:** path, git and alternate-registry packages are no longer looked up, so `deps --check-crates-io` does not send their names to crates.io.
 
 ## [0.8.0] - 2026-11-24
 

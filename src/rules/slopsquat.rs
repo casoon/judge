@@ -40,7 +40,7 @@
 
 #[cfg(feature = "network")]
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "network")]
 use std::time::Duration;
@@ -69,7 +69,7 @@ pub const FRESH_LOW_REPUTATION_DEP_RULE: &str = "fresh-low-reputation-dep";
 pub const FRESH_LOW_REPUTATION_DEP_RULE_REVISION: u32 = 1;
 
 pub const YANKED_DEPENDENCY_RULE: &str = "yanked-dependency";
-pub const YANKED_DEPENDENCY_RULE_REVISION: u32 = 1;
+pub const YANKED_DEPENDENCY_RULE_REVISION: u32 = 2;
 
 pub const DEP_SINGLE_MAINTAINER_RULE: &str = "dep-single-maintainer";
 pub const DEP_SINGLE_MAINTAINER_RULE_REVISION: u32 = 1;
@@ -1138,7 +1138,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// `String` (via `Display`), matching [`SlopsquatNetworkReport::errors`]'s
 /// shape.
 ///
-/// Scoped to every resolved, non-workspace-member package — direct *and*
+/// Scoped to every package resolved from crates.io — direct *and*
 /// transitive — not just directly declared dependencies (unlike
 /// `phantom-crate`/`phantom-version` above): a yanked transitive dependency
 /// is exactly as real a supply-chain concern as a yanked direct one, and is
@@ -1160,15 +1160,26 @@ pub fn analyze_yanked_dependencies(
         }
     };
 
-    let member_ids: HashSet<&cargo_metadata::PackageId> =
-        metadata.workspace_members.iter().collect();
+    check_yanked_packages(&metadata, &manifest_path, index)
+}
+
+/// Looks up every package of `metadata` that was resolved from crates.io.
+/// Workspace members and path, git and alternate-registry dependencies have no
+/// crates.io version to check, and their names are never sent there.
+fn check_yanked_packages(
+    metadata: &cargo_metadata::Metadata,
+    manifest_path: &Path,
+    index: &dyn CratesIoIndex,
+) -> SlopsquatNetworkReport {
+    let mut report = SlopsquatNetworkReport::default();
     let mut connection_error_reported = false;
 
-    for package in metadata
-        .packages
-        .iter()
-        .filter(|package| !member_ids.contains(&package.id))
-    {
+    for package in metadata.packages.iter().filter(|package| {
+        package
+            .source
+            .as_ref()
+            .is_some_and(|source| source.is_crates_io())
+    }) {
         match index.lookup(&package.name) {
             Ok(Some(entry)) => {
                 let resolved_version = package.version.to_string();
@@ -1178,7 +1189,7 @@ pub fn analyze_yanked_dependencies(
                     .any(|v| v.vers == resolved_version && v.yanked);
                 if is_yanked {
                     report.findings.push(yanked_dependency_finding(
-                        &manifest_path,
+                        manifest_path,
                         &package.name,
                         &resolved_version,
                     ));
@@ -1841,6 +1852,49 @@ edition = "2021"
         dir.join("Cargo.toml")
     }
 
+    /// [`check_yanked_packages`] over the resolved graph of `workspace`, with
+    /// its vendored path dependencies relabelled as crates.io packages: a real
+    /// registry source would need network access to resolve.
+    fn yanked_as_if_from_crates_io(
+        workspace: &Workspace,
+        index: &dyn CratesIoIndex,
+    ) -> SlopsquatNetworkReport {
+        let manifest_path = workspace.root.join("Cargo.toml");
+        let metadata = MetadataCommand::new()
+            .manifest_path(&manifest_path)
+            .exec()
+            .unwrap();
+        let mut value = serde_json::to_value(&metadata).unwrap();
+        for package in value["packages"].as_array_mut().unwrap() {
+            if package["name"] != "fixture" {
+                package["source"] = "registry+https://github.com/rust-lang/crates.io-index".into();
+            }
+        }
+        let metadata = serde_json::from_value(value).unwrap();
+        check_yanked_packages(&metadata, &manifest_path, index)
+    }
+
+    #[test]
+    fn yanked_dependency_never_looks_up_a_path_dependency() {
+        let vendor = TempDir::new("slopsquat-yanked-path-vendor");
+        write_vendored_crate(&vendor, "internal-dep", "1.2.3");
+        let dir = TempDir::new("slopsquat-yanked-path-fixture");
+        let manifest = write_manifest_with_vendored_dep(&dir, "internal-dep", &vendor);
+        let workspace = crate::ingest::load(Some(&manifest)).unwrap();
+        let index = FixtureIndex::new().with_crate(
+            "internal-dep",
+            vec![IndexVersion {
+                vers: "1.2.3".to_string(),
+                yanked: true,
+            }],
+        );
+
+        let report = analyze_yanked_dependencies(&workspace, &index);
+
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(report.findings.is_empty());
+    }
+
     #[test]
     fn yanked_dependency_fires_for_a_resolved_packages_yanked_version() {
         let vendor = TempDir::new("slopsquat-yanked-vendor");
@@ -1857,7 +1911,7 @@ edition = "2021"
             }],
         );
 
-        let report = analyze_yanked_dependencies(&workspace, &index);
+        let report = yanked_as_if_from_crates_io(&workspace, &index);
 
         assert!(
             report.errors.is_empty(),
@@ -1905,7 +1959,7 @@ edition = "2021"
             }],
         );
 
-        let report = analyze_yanked_dependencies(&workspace, &index);
+        let report = yanked_as_if_from_crates_io(&workspace, &index);
 
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].rule, YANKED_DEPENDENCY_RULE);
@@ -1927,7 +1981,7 @@ edition = "2021"
             }],
         );
 
-        let report = analyze_yanked_dependencies(&workspace, &index);
+        let report = yanked_as_if_from_crates_io(&workspace, &index);
 
         assert!(report.findings.is_empty());
     }
@@ -1964,7 +2018,7 @@ edition = "2021"
 
         let index = FixtureIndex::new().with_connection_error("simulated outage");
 
-        let report = analyze_yanked_dependencies(&workspace, &index);
+        let report = yanked_as_if_from_crates_io(&workspace, &index);
 
         assert!(report.findings.is_empty());
         assert_eq!(report.errors.len(), 1);
@@ -2043,7 +2097,7 @@ edition = "2021"
                 }],
             );
 
-        let report = analyze_yanked_dependencies(&workspace, &index);
+        let report = yanked_as_if_from_crates_io(&workspace, &index);
 
         assert_eq!(report.findings.len(), 2, "{:?}", report.findings);
         for finding in &report.findings {
