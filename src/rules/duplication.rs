@@ -575,17 +575,21 @@ fn collect_function_tokens(
     Ok(functions)
 }
 
-/// Whether `path` lies under a `tests/` or `benches/` directory *of its own
-/// package*. Only the part below the nearest `Cargo.toml` directory counts, so
-/// a checkout that happens to live under `~/tests/` is not skipped wholesale.
-fn is_test_source_path(path: &Path) -> bool {
-    let package_relative = path
-        .ancestors()
+/// `path` relative to the nearest directory with a `Cargo.toml`, or `path`
+/// itself if there is none.
+pub(crate) fn package_relative_path(path: &Path) -> &Path {
+    path.ancestors()
         .skip(1)
         .find(|dir| dir.join("Cargo.toml").is_file())
         .and_then(|dir| path.strip_prefix(dir).ok())
-        .unwrap_or(path);
-    package_relative.components().any(|component| {
+        .unwrap_or(path)
+}
+
+/// Whether `path` lies under a `tests/` or `benches/` directory *of its own
+/// package*. Only the part below the nearest `Cargo.toml` directory counts, so
+/// a checkout that happens to live under `~/tests/` is not skipped wholesale.
+pub(crate) fn is_test_source_path(path: &Path) -> bool {
+    package_relative_path(path).components().any(|component| {
         matches!(component, std::path::Component::Normal(name) if name == "tests" || name == "benches")
     })
 }

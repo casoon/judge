@@ -247,27 +247,6 @@ pub fn load(manifest_path: Option<&Path>) -> Result<Workspace, IngestError> {
     }
     let metadata = cmd.no_deps().exec()?;
 
-    // Roots of every known package: all workspace members plus every declared
-    // path dependency (path dependencies that are not workspace members do
-    // not appear in `metadata.packages` under `--no-deps`, but their resolved
-    // absolute `path` does). When walking one package's directory tree these
-    // roots act as exclusion boundaries, so a package nested inside another
-    // package's directory (vendored path dependency, nested workspace member)
-    // is never attributed to the enclosing package.
-    let mut package_roots: Vec<PathBuf> = Vec::new();
-    for package in &metadata.packages {
-        if let Some(root) = package.manifest_path.parent() {
-            package_roots.push(root.to_path_buf().into());
-        }
-        for dep in &package.dependencies {
-            if let Some(path) = &dep.path {
-                package_roots.push(path.clone().into());
-            }
-        }
-    }
-    package_roots.sort();
-    package_roots.dedup();
-
     let mut crates = Vec::new();
     for package in &metadata.packages {
         let manifest_path: PathBuf = package.manifest_path.clone().into();
@@ -275,7 +254,7 @@ pub fn load(manifest_path: Option<&Path>) -> Result<Workspace, IngestError> {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        let source_files = collect_source_files(&root, &package_roots)?;
+        let source_files = collect_source_files(&root)?;
         let entry_points = package
             .targets
             .iter()
@@ -328,15 +307,12 @@ pub fn load(manifest_path: Option<&Path>) -> Result<Workspace, IngestError> {
 }
 
 /// Recursively collects `.rs` files under `root`, skipping `target/`
-/// directories and the roots of other known packages (`package_roots`, which
-/// may include `root` itself — the walk only ever compares subdirectories
-/// against it), and classifies each by [`SourceKind`]. Excluding foreign
-/// package roots keeps every file attributed to exactly one package: the one
-/// with the most specific root.
-fn collect_source_files(
-    root: &Path,
-    package_roots: &[PathBuf],
-) -> std::io::Result<Vec<SourceFile>> {
+/// directories and every subdirectory with a `Cargo.toml` of its own, and
+/// classifies each by [`SourceKind`]. Such a subdirectory is another package
+/// (workspace member, vendored dependency, excluded `fuzz/` package), so every
+/// file is attributed to exactly one package: the one with the most specific
+/// root.
+fn collect_source_files(root: &Path) -> std::io::Result<Vec<SourceFile>> {
     let mut paths = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -347,7 +323,7 @@ fn collect_source_files(
                 let is_target_or_hidden = path.file_name().is_some_and(|name| {
                     name == "target" || name.to_str().is_some_and(|name| name.starts_with('.'))
                 });
-                if is_target_or_hidden || package_roots.contains(&path) {
+                if is_target_or_hidden || path.join("Cargo.toml").is_file() {
                     continue;
                 }
                 stack.push(path);
@@ -543,7 +519,7 @@ edition = "2021"
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/lib.rs"), "pub fn hello() {}\n").unwrap();
 
-        let files = collect_source_files(&dir, &[]).unwrap();
+        let files = collect_source_files(&dir).unwrap();
 
         assert_eq!(
             files,
@@ -552,6 +528,21 @@ edition = "2021"
                 kind: SourceKind::Authored,
             }]
         );
+    }
+
+    #[test]
+    fn collect_source_files_skips_a_nested_package() {
+        let dir = TempDir::new("ingest-skip-nested-package");
+        std::fs::create_dir_all(dir.join("fuzz/fuzz_targets")).unwrap();
+        std::fs::write(dir.join("fuzz/Cargo.toml"), "[package]\n").unwrap();
+        std::fs::write(dir.join("fuzz/fuzz_targets/parse.rs"), "fn f() {}\n").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn hello() {}\n").unwrap();
+
+        let files = collect_source_files(&dir).unwrap();
+
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].path.ends_with("src/lib.rs"));
     }
 
     #[test]
@@ -566,7 +557,7 @@ edition = "2021"
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/lib.rs"), "pub fn hello() {}\n").unwrap();
 
-        let files = collect_source_files(&dir, &[]).unwrap();
+        let files = collect_source_files(&dir).unwrap();
 
         assert_eq!(
             files,
@@ -588,7 +579,7 @@ edition = "2021"
         )
         .unwrap();
 
-        let files = collect_source_files(&dir, &[]).unwrap();
+        let files = collect_source_files(&dir).unwrap();
 
         let kind_of = |name: &str| {
             files
@@ -609,7 +600,7 @@ edition = "2021"
         source.push_str("// @generated too late to count\n");
         std::fs::write(dir.join("src/lib.rs"), source).unwrap();
 
-        let files = collect_source_files(&dir, &[]).unwrap();
+        let files = collect_source_files(&dir).unwrap();
 
         assert_eq!(files[0].kind, SourceKind::Authored);
     }

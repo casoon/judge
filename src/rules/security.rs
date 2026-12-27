@@ -194,6 +194,8 @@ use crate::functions::{
     walk_functions,
 };
 use crate::ingest::SourceFile;
+use crate::rules::deps::{UsageDomain, classify_domain};
+use crate::rules::duplication::{is_test_source_path, package_relative_path};
 use crate::rules::slop_text::{CommentSpan, extract_comments, has_adjacent_safety_comment};
 
 /// Rule id for an `unsafe { .. }` expression block with no `// SAFETY:`
@@ -248,7 +250,7 @@ pub const PANIC_IN_LIB_RULE: &str = "panic-in-lib";
 /// indexing's `evidence.kind` by index-operand shape (see module doc and
 /// `classify_index_kind`). v3 (GitHub issue #42): `v[x % v.len()]` after an
 /// early-return emptiness guard is exempt (see `nonempty_guards`).
-pub const PANIC_IN_LIB_RULE_REVISION: u32 = 3;
+pub const PANIC_IN_LIB_RULE_REVISION: u32 = 4;
 
 /// Rule id for a string literal matching a known secret-provider pattern, or
 /// bound to a suspiciously-named `let`/`const`/`static` with high entropy
@@ -256,7 +258,7 @@ pub const PANIC_IN_LIB_RULE_REVISION: u32 = 3;
 pub const HARDCODED_SECRET_RULE: &str = "hardcoded-secret";
 /// Bump when the hardcoded-secret rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const HARDCODED_SECRET_RULE_REVISION: u32 = 1;
+pub const HARDCODED_SECRET_RULE_REVISION: u32 = 2;
 
 /// Identifier substrings (case-insensitive) `hardcoded-secret`'s entropy
 /// lane requires the enclosing `let`/`const`/`static` name to contain (see
@@ -446,7 +448,18 @@ pub fn analyze_workspace<'a>(
             continue;
         }
         match analyze_file(&file.path) {
-            Ok(mut findings) => report.findings.append(&mut findings),
+            Ok(mut findings) => {
+                // Integration tests, benches, examples and `build.rs` are no
+                // library code, and test files hold no real credentials.
+                let is_library_code =
+                    classify_domain(package_relative_path(&file.path)) == UsageDomain::Normal;
+                let is_test_code = is_test_source_path(&file.path);
+                findings.retain(|finding| {
+                    (is_library_code || finding.rule != PANIC_IN_LIB_RULE)
+                        && (!is_test_code || finding.rule != HARDCODED_SECRET_RULE)
+                });
+                report.findings.append(&mut findings);
+            }
             Err(err) => report.errors.push(err),
         }
     }
@@ -1302,6 +1315,34 @@ mod tests {
         let hits = rule_findings(&report.findings, PANIC_IN_LIB_RULE);
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert_eq!(hits[0].location.file, lib);
+    }
+
+    #[test]
+    fn files_outside_the_library_are_no_library_code() {
+        let dir = TempDir::new("security-non-library-files");
+        std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+        let source = "pub fn g(x: Option<u8>) -> u8 {\n    validate(\"AKIAIOSFODNN7EXAMPLE\");\n    x.unwrap()\n}\n";
+        let files = ["src/lib.rs", "tests/common/mod.rs", "examples/demo.rs"].map(|name| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, source).unwrap();
+            SourceFile {
+                path,
+                kind: crate::ingest::SourceKind::Authored,
+            }
+        });
+        let report = analyze_workspace(&files, false);
+        let files_with = |rule: &str| -> Vec<PathBuf> {
+            rule_findings(&report.findings, rule)
+                .iter()
+                .map(|finding| finding.location.file.clone())
+                .collect()
+        };
+        assert_eq!(files_with(PANIC_IN_LIB_RULE), [files[0].path.clone()]);
+        assert_eq!(
+            files_with(HARDCODED_SECRET_RULE),
+            [files[0].path.clone(), files[2].path.clone()]
+        );
     }
 
     #[test]

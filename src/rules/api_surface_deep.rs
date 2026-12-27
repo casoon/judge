@@ -828,7 +828,9 @@ pub fn analyze_workspace(
 
         for krate in &workspace.crates {
             for file in &krate.source_files {
-                if !file.kind.is_locally_reportable() {
+                if !file.kind.is_locally_reportable()
+                    || !api_surface::is_library_source(krate, file)
+                {
                     continue;
                 }
                 let Some(file_id) = ctx.file_id(&file.path).map_err(ApiSurfaceDeepError::Deep)?
