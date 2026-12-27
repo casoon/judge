@@ -21,7 +21,8 @@ cargo judge dead-code --include-tests
 ```
 
 Reports `unused-pub-workspace`: `pub` items with no reference from another workspace crate
-**and** no reachability from a recognised entry point of their own crate. That means "no use
+**and** no reachability from a recognised entry point of their own crate. A type, const or static
+counts as used by any reference in its own crate. That means "no use
 found in the examined view", not proven dead. `--include-tests` counts `#[test]`-only references
 as usage (off by default). Findings carry their evidence — root-set size, searched crates and the
 reason for the confidence — so you can judge it yourself.

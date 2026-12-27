@@ -67,7 +67,7 @@ pub(crate) struct BaselineArgs {
     #[arg(long, value_enum, default_value = "tty")]
     pub(crate) format: OutputFormat,
     /// Save the current findings as the baseline.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "baseline")]
     pub(crate) save_baseline: bool,
     /// Compare findings against a previously saved baseline.
     #[arg(long, value_name = "PATH")]

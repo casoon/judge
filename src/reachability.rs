@@ -30,6 +30,7 @@ use ra_ap_syntax::{AstNode, TextRange, ast};
 use crate::deep::{DeepContext, DeepError, FileId, GeneratedCalls};
 use crate::functions::walk_functions;
 use crate::ingest::{EntryPointKind, SourceKind, Workspace};
+use crate::rules::boundaries::module_path_for_file;
 
 #[derive(Debug)]
 pub enum ReachabilityError {
@@ -42,9 +43,8 @@ pub enum ReachabilityError {
     /// More than one function matches this qualified name — `walk_functions`
     /// tracks the `mod`/`impl`/`trait` path *within* a file, but not the
     /// file's own module path, so two unrelated files each defining, say, a
-    /// top-level `pub fn helper` produce the same qualified name. Prefix
-    /// `item_path` with `<crate-name>::` to narrow the search to one crate;
-    /// if that's still ambiguous, there's no further disambiguation today.
+    /// top-level `pub fn helper` produce the same qualified name. The full
+    /// path `<crate-name>::<module>::<function>` tells them apart.
     AmbiguousItem(String, Vec<(PathBuf, usize)>),
 }
 
@@ -60,7 +60,7 @@ impl std::fmt::Display for ReachabilityError {
             Self::AmbiguousItem(item_path, candidates) => {
                 writeln!(
                     f,
-                    "`{item_path}` matches more than one function — prefix it with `<crate-name>::` to disambiguate:"
+                    "`{item_path}` matches more than one function — use its full path `<crate-name>::<module>::<function>` to disambiguate:"
                 )?;
                 for (index, (path, line)) in candidates.iter().enumerate() {
                     if index > 0 {
@@ -327,28 +327,29 @@ pub(crate) fn entry_point_positions(
     Ok(entries)
 }
 
-/// Positions of the public API of every library crate in `publishable`:
-/// `pub` functions, trait-impl methods and trait default methods outside test
-/// code. Consumers outside the workspace may call them, so for a publishable
-/// library they count as roots when judging *private* functions.
-pub(crate) fn public_api_keys(
+/// Positions of functions outside test code that may be called without a call
+/// the call hierarchy sees, and so count as roots when judging *private*
+/// functions: trait-impl methods and trait default methods of every crate
+/// (called through the trait, an operator or a macro such as `println!`), and
+/// the `pub` functions of every library crate in `publishable` (called by
+/// consumers outside the workspace).
+pub(crate) fn implicit_root_keys(
     workspace: &Workspace,
     ctx: &DeepContext,
     publishable: &HashSet<String>,
 ) -> Result<HashSet<(FileId, u32)>, ReachabilityError> {
     let mut keys = HashSet::new();
     for krate in &workspace.crates {
-        let is_lib = krate
-            .entry_points
-            .iter()
-            .any(|entry| entry.kind == EntryPointKind::Lib);
-        if !is_lib || !publishable.contains(&krate.name) {
-            continue;
-        }
+        let has_public_api = publishable.contains(&krate.name)
+            && krate
+                .entry_points
+                .iter()
+                .any(|entry| entry.kind == EntryPointKind::Lib);
         walk_crate_functions(krate, ctx, |file_id, _path, site| {
-            let is_api =
-                site.in_trait_impl || matches!(site.vis, None | Some(syn::Visibility::Public(_)));
-            if is_api && !site.is_test_context {
+            let is_root = site.in_trait_impl
+                || site.vis.is_none()
+                || (has_public_api && matches!(site.vis, Some(syn::Visibility::Public(_))));
+            if is_root && !site.is_test_context {
                 let offset = site.ident_span.byte_range().start as u32;
                 keys.insert((file_id, offset));
             }
@@ -372,34 +373,47 @@ pub(crate) fn entry_keys_from(entries: &[(String, FilePosition)]) -> HashSet<(Fi
 
 /// Resolves a qualified name (as produced by
 /// [`crate::functions::walk_functions`]) to its position, by parsing every
-/// authored source file and collecting every match. `walk_functions` doesn't
-/// track a file's own module path (only the `mod`/`impl`/`trait` path
-/// *within* it), so the same qualified name can legitimately come from two
-/// unrelated files — rather than silently picking one, that's reported as
-/// [`ReachabilityError::AmbiguousItem`] with every match, so the caller can
-/// narrow down with a `<crate-name>::` prefix (checked first, against
-/// `item_path`'s leading segment).
+/// authored source file and collecting every match. The name matches with or
+/// without the file's module path (see [`module_path_for_file`]), so both
+/// `backoff` and `retry::backoff` find a function in `src/retry.rs`. A short
+/// name can legitimately come from two unrelated files — rather than silently
+/// picking one, that's reported as [`ReachabilityError::AmbiguousItem`] with
+/// every match. A leading crate name (also spelled with `_` for `-`) limits
+/// the search to that crate; after it or after `crate::` a match on the full
+/// path wins over one on the short name.
 fn find_item_position(
     workspace: &Workspace,
     ctx: &DeepContext,
     item_path: &str,
 ) -> Result<FilePosition, ReachabilityError> {
-    let (crates, name) = match item_path.split_once("::") {
-        Some((prefix, rest)) if workspace.crates.iter().any(|krate| krate.name == prefix) => {
-            let crates: Vec<_> = workspace
-                .crates
-                .iter()
-                .filter(|krate| krate.name == prefix)
-                .collect();
-            (crates, rest)
+    let all_crates = || workspace.crates.iter().collect::<Vec<_>>();
+    let (crates, name, from_crate_root) = match item_path.split_once("::") {
+        Some(("crate", rest)) => (all_crates(), rest, true),
+        Some((prefix, rest)) => {
+            let mut named = all_crates();
+            named.retain(|krate| krate.name == prefix || krate.name.replace('-', "_") == prefix);
+            if named.is_empty() {
+                (all_crates(), item_path, false)
+            } else {
+                (named, rest, true)
+            }
         }
-        _ => (workspace.crates.iter().collect(), item_path),
+        None => (all_crates(), item_path, false),
     };
 
     let mut matches: Vec<(FilePosition, PathBuf, usize)> = Vec::new();
+    let mut full_path_matches: HashSet<(FileId, u32)> = HashSet::new();
     for krate in crates {
         walk_crate_functions(krate, ctx, |file_id, path, site| {
-            if site.qualified_name == name {
+            let is_full_path = match module_path_for_file(&krate.root, path) {
+                Some(module) if module.is_empty() => site.qualified_name == name,
+                Some(module) => format!("{module}::{}", site.qualified_name) == name,
+                None => false,
+            };
+            if is_full_path {
+                full_path_matches.insert((file_id, site.ident_span.byte_range().start as u32));
+            }
+            if is_full_path || site.qualified_name == name {
                 let offset = site.ident_span.byte_range().start as u32;
                 matches.push((
                     FilePosition {
@@ -413,6 +427,9 @@ fn find_item_position(
         })?;
     }
 
+    if from_crate_root && !full_path_matches.is_empty() {
+        matches.retain(|(position, _, _)| full_path_matches.contains(&position_key(*position)));
+    }
     matches.sort_by(|(_, path_a, line_a), (_, path_b, line_b)| {
         (path_a, line_a).cmp(&(path_b, line_b))
     });
@@ -1148,6 +1165,43 @@ edition = "2021"
         };
         assert_eq!(item, "helper");
         assert_eq!(candidates.len(), 2);
+    }
+
+    #[test]
+    fn a_full_path_finds_a_function_in_a_file_module() {
+        let dir = TempDir::new("why-live-module-path");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/retry.rs"),
+            "pub fn backoff() -> i32 {\n    1\n}\npub fn helper() -> i32 {\n    2\n}\n",
+        )
+        .unwrap();
+        let workspace = load_bin_workspace(
+            &dir,
+            "pub mod retry;\npub fn helper() -> i32 {\n    3\n}\n",
+            "fn main() {\n    why_live_fixture::retry::backoff();\n    why_live_fixture::helper();\n}\n",
+        );
+
+        for path in [
+            "backoff",
+            "retry::backoff",
+            "crate::retry::backoff",
+            "why_live_fixture::retry::backoff",
+            "why-live-fixture::retry::backoff",
+            // The root function, not the one in `retry`.
+            "crate::helper",
+        ] {
+            let result = why_live(&workspace, path, false).unwrap();
+            assert!(matches!(result, WhyLive::Path(_)), "{path}: {result:?}");
+        }
+        assert!(matches!(
+            why_live(&workspace, "helper", false).unwrap_err(),
+            ReachabilityError::AmbiguousItem(_, _)
+        ));
+        assert!(matches!(
+            why_live(&workspace, "crate::retry::helper", false).unwrap(),
+            WhyLive::NotReachable
+        ));
     }
 
     fn write_crate_with_helper(dir: &TempDir, name: &str, return_value: i32) {

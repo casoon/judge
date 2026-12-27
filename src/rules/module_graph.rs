@@ -93,7 +93,7 @@ use crate::ingest::{CrateInfo, EntryPointKind, SourceFile, SourceKind, Workspace
 /// from any of its crate's own Cargo target roots (see module docs).
 pub const UNLINKED_FILE_RULE: &str = "unlinked-file";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
-pub const UNLINKED_FILE_RULE_REVISION: u32 = 1;
+pub const UNLINKED_FILE_RULE_REVISION: u32 = 2;
 
 /// Rule id for a reached, non-root module no file outside it references (see
 /// module docs).
@@ -277,8 +277,8 @@ fn visit_items(
 /// Resolves one `mod name;` declaration to its child file: `#[path = "..."]`
 /// takes precedence (resolved relative to the *declaring file's own*
 /// directory), else the Rust 2018+ convention (`<name>.rs`, `<name>/mod.rs`,
-/// both relative to [`module_own_dir`]). `None` when neither resolves to an
-/// existing file.
+/// both relative to [`module_own_dir`], or to the file's parent directory for
+/// a target root). `None` when neither resolves to an existing file.
 fn resolve_mod_file(
     declaring_file: &Path,
     inline_dirs: &[String],
@@ -290,20 +290,25 @@ fn resolve_mod_file(
         let candidate = base.join(path_value);
         return candidate.is_file().then_some(candidate);
     }
-    let own_dir = inline_dirs
-        .iter()
-        .fold(module_own_dir(declaring_file), |dir, inline| {
-            dir.join(inline)
-        });
-    let as_file = own_dir.join(format!("{name}.rs"));
-    if as_file.is_file() {
-        return Some(as_file);
-    }
-    let as_mod_dir = own_dir.join(name).join("mod.rs");
-    if as_mod_dir.is_file() {
-        return Some(as_mod_dir);
-    }
-    None
+    // A target root such as `tests/it.rs` or `src/bin/tool.rs` resolves its
+    // children next to itself. Whether a file is one is not visible from its
+    // name, so that directory is tried second: for any other file, a child
+    // missing from its own directory would not compile.
+    let parent = declaring_file.parent().unwrap_or_else(|| Path::new(""));
+    [module_own_dir(declaring_file), parent.to_path_buf()]
+        .into_iter()
+        .map(|base| {
+            inline_dirs
+                .iter()
+                .fold(base, |dir, inline| dir.join(inline))
+        })
+        .flat_map(|dir| {
+            [
+                dir.join(format!("{name}.rs")),
+                dir.join(name).join("mod.rs"),
+            ]
+        })
+        .find(|candidate| candidate.is_file())
 }
 
 /// [`resolve_mod_file`] for an out-of-line `mod` item directly — shared by
@@ -423,9 +428,8 @@ fn path_attr_value(attrs: &[syn::Attribute]) -> Option<String> {
 /// The directory a file's own out-of-line `mod` children resolve relative
 /// to, absent a `#[path]` override — Rust 2018+ convention: `lib.rs`,
 /// `main.rs`, and `mod.rs` resolve children in their own parent directory;
-/// any other file (including a `[[bin]]`/`[[test]]`/... target's own root,
-/// e.g. `src/bin/tool.rs`) resolves children under a same-named subdirectory
-/// (`src/bin/tool/`).
+/// any other file resolves children under a same-named subdirectory. Target
+/// roots with another name are handled by [`resolve_mod_file`].
 fn module_own_dir(file: &Path) -> PathBuf {
     let parent = file.parent().unwrap_or_else(|| Path::new(""));
     match file.file_name().and_then(|name| name.to_str()) {
@@ -1072,6 +1076,27 @@ mod tests {
     }
 
     // Generated files are excluded from `unlinked-file` by default.
+    #[test]
+    fn a_module_next_to_a_target_root_is_not_unlinked() {
+        let dir = TempDir::new("module-graph-target-root-children");
+        write_single_crate_manifest(&dir, "fixture");
+        std::fs::create_dir_all(dir.join("src/bin")).unwrap();
+        std::fs::create_dir_all(dir.join("tests/common")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "pub fn hello() {}\n").unwrap();
+        std::fs::write(dir.join("src/bin/tool.rs"), "mod args;\nfn main() {}\n").unwrap();
+        std::fs::write(dir.join("src/bin/args.rs"), "pub fn parse() {}\n").unwrap();
+        std::fs::write(dir.join("tests/it.rs"), "mod common;\n").unwrap();
+        std::fs::write(dir.join("tests/common/mod.rs"), "pub fn setup() {}\n").unwrap();
+        std::fs::write(dir.join("tests/common/left_over.rs"), "pub fn x() {}\n").unwrap();
+
+        let workspace = crate::ingest::load(Some(&dir.join("Cargo.toml"))).unwrap();
+        let report = analyze_workspace(&workspace, true);
+
+        let hits = rule_findings(&report.findings, UNLINKED_FILE_RULE);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].location.file.ends_with("left_over.rs"));
+    }
+
     #[test]
     fn a_generated_unlinked_file_is_excluded_by_default() {
         let dir = TempDir::new("module-graph-generated-excluded");

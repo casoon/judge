@@ -98,6 +98,19 @@ fn run_inner(options: HealthOptions, out: &mut dyn Write) -> Result<CommandOutco
         0 // unused: every consumer below sits behind one of the flags above
     };
 
+    // A file that could not be parsed contributes lines but no findings, so it
+    // would raise the score. No score on an incomplete basis.
+    if show_score && !analysis_errors.is_empty() {
+        if matches!(format, OutputFormat::Json) {
+            write_json(out, &Report::with_errors(findings, analysis_errors))?;
+            return Err(CliError::Reported);
+        }
+        return Err(CliError::AnalysisIncomplete {
+            context: "no health score was computed",
+            errors: analysis_errors,
+        });
+    }
+
     // Compute the score trend before `handle_baseline` runs below, since a
     // failing verdict there ends the run before reaching any code after it
     // (see todo.md §4 point 4, "Trend vor Absolutwert" — the score is

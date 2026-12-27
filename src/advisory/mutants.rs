@@ -35,7 +35,7 @@ use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Sev
 pub const MUTATION_SURVIVOR_RULE: &str = "mutation-survivor";
 /// Bump when the mutation-survivor rule's logic changes (see todo.md §5
 /// "Regelversions-Schutz").
-pub const MUTATION_SURVIVOR_RULE_REVISION: u32 = 1;
+pub const MUTATION_SURVIVOR_RULE_REVISION: u32 = 2;
 
 #[derive(Debug)]
 pub enum MutantsImportError {
@@ -91,7 +91,7 @@ pub struct MutantsReport {
 /// `"MissedMutant"` entry under `outcomes[]`. Tolerant of the unparsable,
 /// the malformed, and the merely unexpected: invalid JSON, a missing
 /// `outcomes` key, or an entry missing a required field
-/// (`scenario.Mutant.name`/`file`/`span.start.line`/`genre`/`replacement`)
+/// (`scenario.Mutant.file`/`span.start.line`/`genre`/`replacement`)
 /// all produce an empty result or skip just that entry, rather than failing
 /// outright — the same "malformed records are skipped" precedent
 /// [`crate::advisory::advisories::parse_audit_report`] documents. `function` is
@@ -119,17 +119,29 @@ pub fn parse_mutants_report(text: &str) -> MutantsReport {
         .filter(|outcome| outcome.get("summary").and_then(|v| v.as_str()) == Some("MissedMutant"))
         .filter_map(|outcome| {
             let mutant = outcome.get("scenario")?.get("Mutant")?;
-            let name = mutant.get("name")?.as_str()?.to_string();
             let file = mutant.get("file")?.as_str()?.to_string();
             let genre = mutant.get("genre")?.as_str()?.to_string();
             let replacement = mutant.get("replacement")?.as_str()?.to_string();
-            let line = mutant.get("span")?.get("start")?.get("line")?.as_u64()? as usize;
+            let start = mutant.get("span")?.get("start")?;
+            let line = start.get("line")?.as_u64()? as usize;
             let function_name = mutant
                 .get("function")
                 .and_then(|f| f.as_object())
                 .and_then(|f| f.get("function_name"))
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
+            let name = match mutant.get("name").and_then(|v| v.as_str()) {
+                Some(name) => name.to_string(),
+                // Older reports carry no name: build one of the same shape.
+                None => {
+                    let column = start.get("column").and_then(|v| v.as_u64()).unwrap_or(1);
+                    let within = function_name
+                        .as_ref()
+                        .map(|function| format!(" in {function}"))
+                        .unwrap_or_default();
+                    format!("{file}:{line}:{column}: replace with {replacement}{within}")
+                }
+            };
             Some(MissedMutant {
                 name,
                 file,
@@ -302,6 +314,29 @@ mod tests {
         assert_eq!(
             evidence["name"],
             "src/bar.rs:20:9: replace >= with < in is_valid"
+        );
+    }
+
+    #[test]
+    fn a_missed_mutant_without_a_name_still_produces_a_finding() {
+        let text = r#"{"missed": 1, "outcomes": [{
+            "scenario": { "Mutant": {
+                "file": "src/bar.rs",
+                "function": { "function_name": "is_valid" },
+                "span": { "start": {"line": 20, "column": 9} },
+                "replacement": "<",
+                "genre": "BinaryOperator"
+            }},
+            "summary": "MissedMutant"
+        }]}"#;
+
+        let report = parse_mutants_report(text);
+
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(
+            report.findings[0].id.as_str(),
+            "mutation-survivor:src/bar.rs:20:9: replace with < in is_valid"
         );
     }
 

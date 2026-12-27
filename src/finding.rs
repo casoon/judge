@@ -877,8 +877,11 @@ pub fn relativize_paths(findings: &mut [Finding], workspace_root: &Path) {
                 renames.insert(finding.id.clone(), rebased_id.clone());
                 finding.id = rebased_id;
             }
-            if finding.location.item_path == absolute_text {
-                finding.location.item_path = relative_text.to_string();
+            if finding.location.item_path.contains(absolute_text) {
+                finding.location.item_path = finding
+                    .location
+                    .item_path
+                    .replace(absolute_text, relative_text);
             }
         }
         finding.location.file = relative;

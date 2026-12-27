@@ -276,7 +276,7 @@ struct PatternsOptions {
     /// separate, simpler mechanism from `Finding` baselines (see
     /// `judge::pattern_baseline`: pattern candidates never gate, so their
     /// baseline carries no rule revisions, LOC, or score context).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "pattern_baseline")]
     save_pattern_baseline: bool,
     /// Compare pattern candidates against a previously saved pattern
     /// baseline.
@@ -1944,6 +1944,29 @@ fn dup_two(x: i32) -> i32 {
             Some(PathBuf::from("saved.json"))
         );
 
+        // Saving skips the comparison, so asking for both is a usage error
+        // instead of a silent pass that also overwrites the baseline.
+        for args in [
+            &["judge", "--baseline", "saved.json", "--save-baseline"][..],
+            &[
+                "judge",
+                "dupes",
+                "--save-baseline",
+                "--baseline",
+                "saved.json",
+            ],
+            &[
+                "judge",
+                "patterns",
+                "--save-pattern-baseline",
+                "--pattern-baseline",
+                "saved.json",
+            ],
+        ] {
+            let error = Cli::try_parse_from(args).expect_err("save and compare must conflict");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+
         let root_details =
             Cli::try_parse_from(["judge", "--details"]).expect("combined details flag must parse");
         assert!(root_details.details);
@@ -2267,6 +2290,28 @@ fn dup_two(x: i32) -> i32 {
         assert_eq!(outcome, CommandOutcome::Clean);
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text, "digraph crates {\n  \"fixture\";\n}\n");
+    }
+
+    /// Without `--config` a missing `judge.toml` means "not opted in"; an
+    /// explicit path that does not exist is a config error.
+    #[test]
+    fn run_boundaries_rejects_a_missing_explicit_config() {
+        let dir = TempDir::new("boundaries-missing-config");
+        write_fixture_crate(&dir);
+        let boundaries_cli = |config: Option<PathBuf>| {
+            cli_with(Command::Boundaries(BoundariesOptions {
+                config,
+                baseline_args: baseline_args(OutputFormat::Tty, false, None),
+                graph: None,
+            }))
+        };
+
+        let result = run_in_dir(&dir, boundaries_cli(None), &mut Vec::new());
+        assert_eq!(exit_code(&result), 0);
+
+        let missing = Some(PathBuf::from("ci/judge.toml"));
+        let result = run_in_dir(&dir, boundaries_cli(missing), &mut Vec::new());
+        assert!(matches!(result, Err(CliError::Config(_))), "{result:?}");
     }
 
     /// Same fixture, Mermaid format — todo.md §H names both `dot` and
@@ -2644,6 +2689,82 @@ fn dup_two(x: i32) -> i32 {
                 "raii_guard",
             ]),
             "expected candidates from five different rules: {json}"
+        );
+    }
+
+    #[test]
+    fn a_mutants_report_naming_a_deleted_file_is_an_analysis_error() {
+        let dir = TempDir::new("mutants-deleted-file");
+        write_fixture_crate(&dir);
+        let lcov = dir.join("lcov.info");
+        std::fs::write(&lcov, "SF:src/lib.rs\nDA:1,1\nend_of_record\n").unwrap();
+        let mutant = |file: &str| {
+            format!(
+                r#"{{"summary": "MissedMutant", "scenario": {{"Mutant": {{"file": "{file}", "span": {{"start": {{"line": 1, "column": 1}}}}, "replacement": "()", "genre": "FnValue"}}}}}}"#
+            )
+        };
+        let mutants = dir.join("outcomes.json");
+        std::fs::write(
+            &mutants,
+            format!(
+                r#"{{"missed": 2, "outcomes": [{}, {}]}}"#,
+                mutant("src/lib.rs"),
+                mutant("src/gone.rs")
+            ),
+        )
+        .unwrap();
+
+        let text = run_to_string(
+            &dir,
+            cli_with(Command::Coverage(CoverageOptions {
+                lcov,
+                mutants_json: Some(mutants),
+                baseline_args: baseline_args(OutputFormat::Json, false, None),
+            })),
+        );
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(findings_of(&json, "mutation-survivor").len(), 1, "{json}");
+        assert!(
+            json["errors"][0].as_str().unwrap().contains("src/gone.rs"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn an_off_rule_is_hidden_from_dupes_and_patterns() {
+        let dir = TempDir::new("off-rule-families");
+        write_n_duplicate_clone_families(&dir, 2);
+        std::fs::write(
+            dir.join("judge.toml"),
+            "[rules.duplicate-code]\nlevel = \"off\"\n\n[rules.boolean-state-cluster]\nlevel = \"off\"\n",
+        )
+        .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&run_to_string(
+            &dir,
+            dupes_cli(OutputFormat::Json, false, None),
+        ))
+        .unwrap();
+        assert_eq!(json["refactoring_summary"]["clone_families"], 0, "{json}");
+        let text = run_to_string(&dir, dupes_cli(OutputFormat::Tty, false, None));
+        assert!(text.contains("clone families: 0"), "{text}");
+
+        write_multi_rule_pattern_candidate_fixture_crate(&dir);
+        let text = run_to_string(
+            &dir,
+            cli_with(Command::Patterns(PatternsOptions {
+                format: OutputFormat::Json,
+                clippy_json: None,
+                save_pattern_baseline: false,
+                pattern_baseline: None,
+            })),
+        );
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let candidates = json["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 4, "{json}");
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate["pattern"] != "options_struct")
         );
     }
 
@@ -4353,6 +4474,29 @@ fn dup_two(x: i32) -> i32 {
 
     /// `health` runs inside one parse session; every output mode keeps its
     /// shape (JSON with and without `--score`, SARIF, baseline save/compare).
+    /// A broken file must not raise the score: its lines count while its
+    /// findings are missing. Plain `health` keeps reporting the parse error.
+    #[test]
+    fn health_score_is_withheld_when_a_file_cannot_be_parsed() {
+        let dir = TempDir::new("health-unparsed");
+        write_unparseable_fixture(&dir);
+
+        for format in [OutputFormat::Tty, OutputFormat::Json] {
+            let mut out = Vec::new();
+            let result = run_in_dir(&dir, health_cli(format, true, false, None), &mut out);
+            assert_eq!(exit_code(&result), 2, "{format:?}");
+            let text = String::from_utf8(out).unwrap();
+            assert!(!text.contains("score"), "{text}");
+        }
+
+        let result = run_in_dir(
+            &dir,
+            health_cli(OutputFormat::Tty, false, false, None),
+            &mut Vec::new(),
+        );
+        assert_eq!(exit_code(&result), 0);
+    }
+
     #[test]
     fn health_output_modes_work_inside_the_parse_session() {
         let dir = TempDir::new("health-modes");

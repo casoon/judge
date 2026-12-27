@@ -161,13 +161,22 @@ pub(crate) fn run_dupes(
     let workspace = crate::load_workspace()?;
 
     let source_files = workspace_source_files(&workspace);
-    let report = judge::rules::duplication::analyze_workspace_with_options(
+    let mut report = judge::rules::duplication::analyze_workspace_with_options(
         source_files,
         mode.into(),
         min_tokens,
         include_generated,
         include_tests,
     );
+    // The family views below do not go through the findings, which drop an
+    // `off` rule themselves.
+    if load_judge_toml(&workspace.root)?
+        .rules
+        .levels
+        .is_off(judge::rules::duplication::DUPLICATE_RULE)
+    {
+        report.families.clear();
+    }
     // TTY gets a compact top-5 ranked summary; JSON is the documented "full
     // list" escape hatch for the TTY family trailer below, so it must not
     // truncate — an agent or script consuming `--format json` needs every
@@ -754,6 +763,7 @@ pub(crate) fn run_coverage(
     if let Some(mutants_json_path) = mutants_json {
         apply_mutants_report(
             &mutants_json_path,
+            &workspace.root,
             &mut findings,
             &mut analysis_errors,
             &mut rule_revisions,
@@ -818,16 +828,31 @@ pub(crate) fn run_coverage(
 /// `cargo-mutants` report and folds its `mutation-survivor` findings/errors/
 /// rule-revision into the coverage command's accumulators, the same "read
 /// report, extend, register revision" recipe `apply_crates_io_checks` uses
-/// for each crates.io sub-check.
+/// for each crates.io sub-check. A survivor in a file that no longer exists
+/// cannot be located, so it becomes an analysis error.
 fn apply_mutants_report(
     mutants_json_path: &Path,
+    workspace_root: &Path,
     findings: &mut Vec<Finding>,
     analysis_errors: &mut Vec<String>,
     rule_revisions: &mut std::collections::HashMap<String, u32>,
 ) -> Result<(), CliError> {
     let mutants_report = judge::advisory::mutants::read_mutants_report(mutants_json_path)?;
-    findings.extend(mutants_report.findings);
+    let (located, missing): (Vec<Finding>, Vec<Finding>) = mutants_report
+        .findings
+        .into_iter()
+        .partition(|finding| workspace_root.join(&finding.location.file).is_file());
+    findings.extend(located);
     analysis_errors.extend(mutants_report.errors);
+    analysis_errors.extend(missing.iter().map(|finding| {
+        format!(
+            "{}: file named in {} not found, survivor at line {} skipped — the report may be \
+             older than the source",
+            finding.location.file.display(),
+            mutants_json_path.display(),
+            finding.location.line.get()
+        )
+    }));
     rule_revisions.insert(
         judge::advisory::mutants::MUTATION_SURVIVOR_RULE.to_string(),
         judge::advisory::mutants::MUTATION_SURVIVOR_RULE_REVISION,
@@ -976,8 +1001,11 @@ pub(crate) fn run_boundaries(
 
     let workspace = crate::load_workspace()?;
 
+    // Only the default path is opt-in. A path the user named must exist, so a
+    // typo surfaces as a config error instead of "nothing to check".
+    let is_default_path = config_path.is_none();
     let config_path = config_path.unwrap_or_else(|| workspace.root.join("judge.toml"));
-    if !config_path.exists() {
+    if is_default_path && !config_path.exists() {
         writeln!(
             out,
             "no judge.toml found — boundaries are opt-in, nothing to check"

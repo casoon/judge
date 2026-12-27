@@ -74,6 +74,23 @@ pub enum RustPattern {
 }
 
 impl RustPattern {
+    /// The rule whose candidates recommend this pattern, or `None` if no
+    /// implemented rule does.
+    pub const fn rule(self) -> Option<&'static str> {
+        match self {
+            Self::DomainError => Some(STRINGLY_ERROR_BOUNDARY_RULE),
+            Self::ValidatedNewtype => Some(PRIMITIVE_DOMAIN_VALUE_RULE),
+            Self::OptionsStruct => Some(BOOLEAN_STATE_CLUSTER_RULE),
+            Self::SmartConstructor => Some(PUBLIC_INVARIANT_BYPASS_RULE),
+            Self::RaiiGuard => Some(MANUAL_RESOURCE_LIFECYCLE_RULE),
+            Self::StateEnum
+            | Self::TypeState
+            | Self::Builder
+            | Self::FunctionalCore
+            | Self::EncapsulatedAggregate => None,
+        }
+    }
+
     /// Stable kebab-case identifier, used both for [`PatternCandidateId`]
     /// computation and TTY rendering.
     pub const fn slug(self) -> &'static str {

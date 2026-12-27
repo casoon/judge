@@ -56,14 +56,15 @@ use crate::finding::{Finding, Location, Origin, Severity};
 use crate::functions::{
     attrs_have_cfg_test, has_test_attr, qualified_item_path, read_and_parse_source, type_name,
 };
-use crate::ingest::CrateInfo;
+use crate::ingest::{CrateInfo, SourceFile};
+use crate::rules::deps::{UsageDomain, classify_domain};
 
 /// Rule id for a module-level `pub` item with no doc comment (see todo.md
 /// §I).
 pub const UNDOCUMENTED_PUBLIC_ITEM_RULE: &str = "undocumented-public-item";
 /// Bump when the undocumented-public-item rule's logic changes (see todo.md
 /// §5 "Regelversions-Schutz").
-pub const UNDOCUMENTED_PUBLIC_ITEM_RULE_REVISION: u32 = 1;
+pub const UNDOCUMENTED_PUBLIC_ITEM_RULE_REVISION: u32 = 2;
 
 /// Rule id shared by both `semver-hazard` sub-cases (see the module doc
 /// comment's "`semver-hazard` scope" section); `evidence.kind` distinguishes
@@ -72,7 +73,7 @@ pub const SEMVER_HAZARD_RULE: &str = "semver-hazard";
 /// Bump when any semver-hazard sub-case's logic changes, including the
 /// Deep-Tier `leaked_dependency_type` sub-case in
 /// `crate::rules::api_surface_deep` (see todo.md §5 "Regelversions-Schutz").
-pub const SEMVER_HAZARD_RULE_REVISION: u32 = 2;
+pub const SEMVER_HAZARD_RULE_REVISION: u32 = 3;
 
 #[derive(Debug)]
 pub enum ApiSurfaceError {
@@ -207,6 +208,13 @@ pub(crate) fn pub_fn_candidates(path: &Path) -> Result<Vec<PubFnCandidate>, ApiS
     analyze_file_inner(path).map(|(_, _, candidates)| candidates)
 }
 
+/// Whether `file` can contribute to `krate`'s public API: integration tests,
+/// benches, examples and `build.rs` are separate targets and cannot.
+pub(crate) fn is_library_source(krate: &CrateInfo, file: &SourceFile) -> bool {
+    let relative = file.path.strip_prefix(&krate.root).unwrap_or(&file.path);
+    classify_domain(relative) == UsageDomain::Normal
+}
+
 /// Runs [`analyze_file`] over every crate's source files and aggregates the
 /// results, plus each crate's api-surface-size count (see [`ApiSurfaceSize`]).
 /// Generated files are skipped unless `include_generated` is set (see
@@ -220,6 +228,9 @@ pub fn analyze_workspace<'a>(
     for krate in crates {
         let mut crate_item_count = 0;
         for file in &krate.source_files {
+            if !is_library_source(krate, file) {
+                continue;
+            }
             if !include_generated && !file.kind.is_locally_reportable() {
                 report.excluded_generated += 1;
                 continue;
@@ -631,7 +642,6 @@ impl<'ast> Visit<'ast> for ApiSurfaceVisitor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ingest::SourceFile;
     use crate::test_util::TempDir;
 
     fn write_and_analyze(dir: &TempDir, source: &str) -> Vec<Finding> {
@@ -861,6 +871,20 @@ mod tests {
         );
         assert_eq!(report.api_surface_size.per_crate.len(), 1);
         assert_eq!(report.api_surface_size.per_crate["fixture"], 2);
+    }
+
+    #[test]
+    fn analyze_workspace_ignores_files_outside_the_library() {
+        let dir = TempDir::new("api-surface-non-library");
+        std::fs::create_dir_all(dir.join("tests/common")).unwrap();
+        let helper = dir.join("tests/common/mod.rs");
+        std::fs::write(&helper, "pub fn setup() {}\npub enum Mode { A, B }\n").unwrap();
+        let krate = test_crate(&dir, "fixture", vec![authored(helper)]);
+
+        let report = analyze_workspace([&krate], false);
+
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        assert_eq!(report.api_surface_size.per_crate["fixture"], 0);
     }
 
     #[test]

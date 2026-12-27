@@ -96,11 +96,18 @@ fn collect_pattern_candidates_inner(
         Some(path) => judge::advisory::clippy_import::read_clippy_report(path)?,
         None => Vec::new(),
     };
-    Ok(judge::rules::pattern::analyze_workspace_with_clippy(
+    let mut candidates = judge::rules::pattern::analyze_workspace_with_clippy(
         workspace,
         &slop.findings,
         &clippy_hits,
-    ))
+    );
+    candidates.retain(|candidate| {
+        !candidate
+            .pattern
+            .rule()
+            .is_some_and(|rule| rules_config.levels.is_off(rule))
+    });
+    Ok(candidates)
 }
 
 /// `CliError` (exit 2), same as every other command.

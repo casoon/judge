@@ -63,7 +63,7 @@ use crate::rules::boundaries::{
 };
 use crate::rules::complexity::WorkspaceComplexity;
 use crate::rules::pattern::{CodeScope, Contraindication, Evidence, EvidenceLocation};
-use crate::rules::slop_text::{CommentSpan, extract_comments};
+use crate::rules::slop_text::{CommentSpan, extract_comments, has_adjacent_safety_comment};
 
 /// Cyclomatic-complexity threshold `functional_core_imperative_shell_candidates`
 /// uses as "non-trivial branching" (signal 2). Chosen to mean more than a
@@ -2062,20 +2062,25 @@ fn expr_references_any(expr: &syn::Expr, names: &[String]) -> bool {
     finder.found
 }
 
-/// Every call site in `block` that calls the function named `name` by its
-/// own name — either a free/associated call (`name(...)`, `Self::name(...)`,
-/// `Type::name(...)`) or a method call (`x.name(...)`) — paired with the
-/// call's source line, sorted in source order. Ignores indirect/mutual
+/// Every call site in `block` that calls the function `qualified_name` itself
+/// — `name(...)`/`self::name(...)` for a free function, `Self::name(...)`,
+/// `Type::name(...)` or `self.name(...)` for a method of `Type` — paired with
+/// the call's source line, sorted in source order. A function of the same name
+/// on another type (`HashMap::new()` in `Cache::new`, `self.map.len()` in
+/// `len`) is a different one; without type resolution, a method call on any
+/// receiver but `self` counts as such. Ignores indirect/mutual
 /// recursion (a function calling a *different* function that calls back
 /// into this one) — too expensive to detect with pure per-file AST, and out
 /// of scope for this Fast-Tier proxy. Does not descend into a locally
 /// defined nested `fn` of the same name (that would be a shadowing,
 /// unrelated function).
-fn direct_recursive_calls(block: &syn::Block, name: &str) -> Vec<(usize, String)> {
+fn direct_recursive_calls(block: &syn::Block, qualified_name: &str) -> Vec<(usize, String)> {
     use quote::ToTokens;
 
     struct Finder<'a> {
         name: &'a str,
+        /// The type whose method is searched; `None` for a free function.
+        self_type: Option<&'a str>,
         hits: Vec<(usize, String)>,
     }
     impl Finder<'_> {
@@ -2086,11 +2091,27 @@ fn direct_recursive_calls(block: &syn::Block, name: &str) -> Vec<(usize, String)
         fn record(&mut self, line: usize, rendered: String) {
             self.hits.push((line, rendered));
         }
+
+        fn names_the_function(&self, path: &syn::Path) -> bool {
+            let segments: Vec<String> = path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect();
+            let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+            match (segments.as_slice(), self.self_type) {
+                ([name] | ["self", name], None) => *name == self.name,
+                ([owner, name], Some(self_type)) => {
+                    *name == self.name && (*owner == "Self" || *owner == self_type)
+                }
+                _ => false,
+            }
+        }
     }
     impl<'ast> Visit<'ast> for Finder<'_> {
         fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
             if let syn::Expr::Path(path) = node.func.as_ref()
-                && path_ends_with(&path.path, self.name)
+                && self.names_the_function(&path.path)
             {
                 self.record(node.span().start().line, node.to_token_stream().to_string());
             }
@@ -2098,7 +2119,10 @@ fn direct_recursive_calls(block: &syn::Block, name: &str) -> Vec<(usize, String)
         }
 
         fn visit_expr_method_call(&mut self, node: &'ast syn::ExprMethodCall) {
-            if node.method == self.name {
+            if node.method == self.name
+                && self.self_type.is_some()
+                && matches!(node.receiver.as_ref(), syn::Expr::Path(path) if path.path.is_ident("self"))
+            {
                 self.record(node.span().start().line, node.to_token_stream().to_string());
             }
             syn::visit::visit_expr_method_call(self, node);
@@ -2106,8 +2130,13 @@ fn direct_recursive_calls(block: &syn::Block, name: &str) -> Vec<(usize, String)
 
         fn visit_item_fn(&mut self, _node: &'ast syn::ItemFn) {}
     }
+    let mut segments = qualified_name.rsplit("::");
     let mut finder = Finder {
-        name,
+        name: segments.next().unwrap_or(qualified_name),
+        // Modules and types share the qualified name; case tells them apart.
+        self_type: segments
+            .next()
+            .filter(|owner| owner.starts_with(char::is_uppercase)),
         hits: Vec::new(),
     };
     finder.visit_block(block);
@@ -2166,17 +2195,17 @@ fn has_parameter_guard_before(block: &syn::Block, params: &[String], before_line
     finder.found
 }
 
-/// Builds a [`RecursionHit`] for one function named `name` if it directly
+/// Builds a [`RecursionHit`] for the function `qualified_name` if it directly
 /// calls itself ([`direct_recursive_calls`]) with no parameter-referencing
 /// `if`/`match` visible before the first such call
 /// ([`has_parameter_guard_before`]) — the two independent signals
 /// [`bounded_resources_recursion_candidates`]'s recursion case requires.
 fn bounded_resources_recursion_hit(
-    name: &str,
+    qualified_name: &str,
     sig: &syn::Signature,
     block: &syn::Block,
 ) -> Option<RecursionHit> {
-    let calls = direct_recursive_calls(block, name);
+    let calls = direct_recursive_calls(block, qualified_name);
     let (first_call_line, first_call_rendered) = calls.first()?.clone();
     let params = param_names(sig);
     if has_parameter_guard_before(block, &params, first_call_line) {
@@ -2201,8 +2230,9 @@ fn bounded_resources_recursion_candidates(workspace: &Workspace) -> Vec<Principl
             if site.vis.is_none() {
                 return;
             }
-            let name = site.sig.ident.to_string();
-            if let Some(hit) = bounded_resources_recursion_hit(&name, site.sig, site.block) {
+            if let Some(hit) =
+                bounded_resources_recursion_hit(&site.qualified_name, site.sig, site.block)
+            {
                 hits.push((site.qualified_name.clone(), hit));
             }
         });
@@ -2575,7 +2605,9 @@ struct ParamGuardHit {
 fn parse_dont_validate_signal1(sig: &syn::Signature, block: &syn::Block) -> Option<ParamGuardHit> {
     let return_kind = return_scalar_kind(&sig.output)?;
     for (name, ty) in typed_params(sig) {
-        let param_kind = primitive_scalar_kind(ty)?;
+        let Some(param_kind) = primitive_scalar_kind(ty) else {
+            continue;
+        };
         if let Some(guard) = validation_guard_hit(block, &name) {
             return Some(ParamGuardHit {
                 param_name: name,
@@ -3157,24 +3189,6 @@ struct SafetyWrapperSite {
     qualified_name: String,
     location: EvidenceLocation,
     line: usize,
-}
-
-/// Whether any comment in `comments` containing the literal substring
-/// `SAFETY:` sits immediately adjacent to an unsafe block starting at
-/// `unsafe_start_line` — the exact adjacency rule `crate::rules::security`'s
-/// `unsafe-surface` rule uses for its own private `has_adjacent_safety_
-/// comment` helper. Duplicated here rather than imported: that helper is
-/// private to `security.rs`, and this module must not modify `security.rs`
-/// (see [`unsafe_containment_candidates`]'s doc comment for why this
-/// detector is independent of `unsafe-surface`/`unsafe-density` in the first
-/// place).
-fn has_adjacent_safety_comment(comments: &[CommentSpan], unsafe_start_line: usize) -> bool {
-    comments.iter().any(|comment| {
-        comment.text.contains("SAFETY:")
-            && (comment.end_line + 1 == unsafe_start_line
-                || comment.start_line == unsafe_start_line
-                || comment.start_line == unsafe_start_line + 1)
-    })
 }
 
 /// Finds the first `unsafe { .. }` block in a visited body with an adjacent
@@ -5148,7 +5162,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_same_named_function_of_another_type_is_not_recursion() {
+        let block = |source: &str| syn::parse_str::<syn::Block>(source).unwrap();
+        for (qualified_name, source, calls) in [
+            ("Cache::new", "{ Self { map: HashMap::new() } }", 0),
+            ("cache::Cache::len", "{ self.map.len() }", 0),
+            ("Cache::reset", "{ reset(self) }", 0),
+            ("reset", "{ cache.reset() }", 0),
+            ("cache::reset", "{ reset(); self::reset() }", 2),
+            (
+                "Cache::walk",
+                "{ self.walk(); Self::walk(self); Cache::walk(self) }",
+                3,
+            ),
+        ] {
+            assert_eq!(
+                direct_recursive_calls(&block(source), qualified_name).len(),
+                calls,
+                "{qualified_name} {source}"
+            );
+        }
+    }
+
     // --- ParseDontValidate --------------------------------------------
+
+    #[test]
+    fn a_guarded_parameter_after_a_non_primitive_one_is_found() {
+        let function: syn::ItemFn = syn::parse_str(
+            "pub fn valid(config: &Config, s: &str) -> bool { if s.is_empty() { return false; } true }",
+        )
+        .unwrap();
+        let hit = parse_dont_validate_signal1(&function.sig, &function.block).unwrap();
+        assert_eq!(hit.param_name, "s");
+    }
 
     /// (a) A `pub fn` with a validation-shaped guard on a `&str` parameter
     /// that still returns a `bool`, plus a private sibling function

@@ -4,16 +4,13 @@
 //! entirely during parsing — only `///`/`//!` doc comments survive, desugared
 //! into `#[doc = "..."]` attributes — so there is no AST node a `Visit`
 //! implementation could hook into for a plain comment. This module instead
-//! runs a small line-by-line scanner over the original source text,
+//! runs a small literal-aware scanner over the original source text,
 //! independent of `syn::parse_file`, and is invoked once per file from
 //! [`crate::rules::slop::analyze_file`] alongside the `syn`-based [`crate::rules::slop`]
 //! checks.
 //!
-//! Two accepted v1 limitations, both documented again at their point of use
-//! below: [`extract_comments`] does not handle nested `/* /* */ */` block
-//! comments (Rust's own lexer nests them; this heuristic scanner doesn't),
-//! and consecutive `//` lines are never joined into one logical comment
-//! block — each line is scanned independently.
+//! Accepted limitation: consecutive `//` lines are never joined into one
+//! logical comment block — each line is scanned independently.
 
 use std::path::Path;
 
@@ -33,121 +30,171 @@ pub(crate) struct CommentSpan {
     pub(crate) is_doc: bool,
 }
 
-/// Which comment marker [`find_comment_start`] found.
-#[derive(PartialEq, Eq)]
-enum CommentMarker {
-    Line,
-    Block,
+/// Byte offset just past the string, raw string or char literal starting at
+/// `start`, or `None` if no literal starts there. A lifetime (`'a`) and a raw
+/// identifier (`r#fn`) are not literals.
+fn literal_end(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let end_of_input = source.len();
+    match bytes[start] {
+        b'"' => {
+            let mut i = start + 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            Some((i + 1).min(end_of_input))
+        }
+        b'\'' => {
+            let mut chars = source[start + 1..].char_indices();
+            let (_, first) = chars.next()?;
+            if first == '\\' {
+                chars.next();
+                let (closing, _) = chars.find(|(_, c)| *c == '\'')?;
+                return Some(start + 1 + closing + 1);
+            }
+            let (next, c) = chars.next()?;
+            (c == '\'').then_some(start + 1 + next + 1)
+        }
+        b'r' => {
+            // `r` may follow a `b`/`c` prefix, but not end an identifier.
+            let word_start = source[..start]
+                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .map_or(0, |i| {
+                    i + source[i..].chars().next().map_or(1, char::len_utf8)
+                });
+            if !matches!(&source[word_start..start], "" | "b" | "c") {
+                return None;
+            }
+            let hashes = bytes[start + 1..]
+                .iter()
+                .take_while(|b| **b == b'#')
+                .count();
+            let body = start + 1 + hashes + 1;
+            if bytes.get(body - 1) != Some(&b'"') {
+                return None;
+            }
+            let closing = format!("\"{}", "#".repeat(hashes));
+            Some(
+                source[body..]
+                    .find(&closing)
+                    .map_or(end_of_input, |i| body + i + closing.len()),
+            )
+        }
+        _ => None,
+    }
 }
 
-/// Finds the earliest `//` or `/*` in `text` that isn't inside a string
-/// literal. `in_string` is tracked with a simple unescaped-`"` toggle (a
-/// backslash-count-parity check), not full Rust string-literal lexing — good
-/// enough to keep `"http://example.com"` from being mistaken for a line
-/// comment, not a general-purpose lexer.
-fn find_comment_start(text: &str) -> Option<(usize, CommentMarker)> {
-    let bytes = text.as_bytes();
-    let mut in_string = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == b'"' {
-            let mut backslashes = 0;
-            let mut j = i;
-            while j > 0 && bytes[j - 1] == b'\\' {
-                backslashes += 1;
-                j -= 1;
+/// Byte offset just past the block comment starting at `start`; block
+/// comments nest. `None` if it is never closed.
+fn block_comment_end(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    let mut i = start;
+    while i + 1 < bytes.len() {
+        match &bytes[i..i + 2] {
+            b"/*" => {
+                depth += 1;
+                i += 2;
             }
-            if backslashes % 2 == 0 {
-                in_string = !in_string;
+            b"*/" => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return Some(i);
+                }
             }
-            i += 1;
-            continue;
+            _ => i += 1,
         }
-        if !in_string && c == b'/' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'/' {
-                return Some((i, CommentMarker::Line));
-            }
-            if bytes[i + 1] == b'*' {
-                return Some((i, CommentMarker::Block));
-            }
-        }
-        i += 1;
     }
     None
 }
 
-/// Single left-to-right, line-by-line scan of `source`, carrying an
-/// `in_block_comment` flag across lines so a `/* ... */` that spans multiple
-/// lines is still returned as one [`CommentSpan`]. Does NOT handle nested
-/// `/* /* */ */` block comments — the first `*/` closes the outermost
-/// comment, unlike `rustc`'s own nesting lexer. This is an accepted v1
-/// limitation of a heuristic scanner, not a parser. `pub(crate)`: see
-/// [`CommentSpan`].
+/// Single left-to-right pass over `source` that skips string, raw string and
+/// char literals, including multi-line ones, and returns every comment. A
+/// `/* ... */` spanning several lines is one [`CommentSpan`]; every `//` line
+/// is its own. `pub(crate)`: see [`CommentSpan`].
 pub(crate) fn extract_comments(source: &str) -> Vec<CommentSpan> {
+    let bytes = source.as_bytes();
     let mut spans = Vec::new();
-    let mut in_block_comment = false;
-    let mut block_start_line = 0usize;
-    let mut block_is_doc = false;
-    let mut block_text = String::new();
-
-    for (idx, line) in source.lines().enumerate() {
-        let line_no = idx + 1;
-        let mut rest = line;
-
-        loop {
-            if in_block_comment {
-                if let Some(end) = rest.find("*/") {
-                    let before = rest[..end].trim();
-                    if !before.is_empty() {
-                        block_text.push(' ');
-                        block_text.push_str(before);
-                    }
-                    spans.push(CommentSpan {
-                        start_line: block_start_line,
-                        end_line: line_no,
-                        text: block_text.trim().to_string(),
-                        is_doc: block_is_doc,
-                    });
-                    in_block_comment = false;
-                    block_text.clear();
-                    rest = &rest[end + 2..];
-                    continue;
-                }
-                let trimmed = rest.trim();
-                if !trimmed.is_empty() {
-                    block_text.push(' ');
-                    block_text.push_str(trimmed);
-                }
-                break;
-            }
-
-            match find_comment_start(rest) {
-                Some((pos, CommentMarker::Line)) => {
-                    let marker = &rest[pos..];
-                    let is_doc = (marker.starts_with("///") && !marker.starts_with("////"))
-                        || marker.starts_with("//!");
-                    spans.push(CommentSpan {
-                        start_line: line_no,
-                        end_line: line_no,
-                        text: rest[pos + 2..].trim().to_string(),
-                        is_doc,
-                    });
-                    break;
-                }
-                Some((pos, CommentMarker::Block)) => {
-                    let marker = &rest[pos..];
-                    block_is_doc = marker.starts_with("/**") || marker.starts_with("/*!");
-                    block_start_line = line_no;
-                    in_block_comment = true;
-                    rest = &rest[pos + 2..];
-                }
-                None => break,
-            }
+    let mut line = 1;
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(end) = literal_end(source, i) {
+            line += source[i..end].matches('\n').count();
+            i = end;
+            continue;
         }
+        if bytes[i..].starts_with(b"//") {
+            let end = source[i..].find('\n').map_or(source.len(), |len| i + len);
+            let marker = &source[i..end];
+            spans.push(CommentSpan {
+                start_line: line,
+                end_line: line,
+                text: marker[2..].trim().to_string(),
+                is_doc: (marker.starts_with("///") && !marker.starts_with("////"))
+                    || marker.starts_with("//!"),
+            });
+            i = end;
+            continue;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            let Some(end) = block_comment_end(source, i) else {
+                break;
+            };
+            let marker = &source[i..end];
+            let start_line = line;
+            line += marker.matches('\n').count();
+            spans.push(CommentSpan {
+                start_line,
+                end_line: line,
+                text: marker[2..marker.len() - 2]
+                    .lines()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                is_doc: marker.starts_with("/**") || marker.starts_with("/*!"),
+            });
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'\n' {
+            line += 1;
+        }
+        i += 1;
     }
-
     spans
+}
+
+/// Whether a comment containing `SAFETY:` is adjacent to an unsafe block
+/// starting at `unsafe_start_line`: in the comment that ends on the line
+/// directly above it (a run of `//` lines counts as one comment, so the
+/// marker may sit on its first line), on the same line, or on the first line
+/// inside the block. Shared by `unsafe-surface` and the unsafe-containment
+/// heuristic of [`crate::rules::principle`].
+pub(crate) fn has_adjacent_safety_comment(
+    comments: &[CommentSpan],
+    unsafe_start_line: usize,
+) -> bool {
+    let has_marker = |comment: &CommentSpan| comment.text.contains("SAFETY:");
+    if comments.iter().any(|comment| {
+        has_marker(comment)
+            && (comment.start_line == unsafe_start_line
+                || comment.start_line == unsafe_start_line + 1)
+    }) {
+        return true;
+    }
+    let mut line_above = unsafe_start_line - 1;
+    while let Some(comment) = comments
+        .iter()
+        .find(|comment| comment.end_line == line_above)
+    {
+        if has_marker(comment) {
+            return true;
+        }
+        line_above = comment.start_line - 1;
+    }
+    false
 }
 
 /// Returns the innermost item (smallest line span) among `item_spans` whose
@@ -632,45 +679,37 @@ mod tests {
         findings.iter().filter(|f| f.rule == rule).collect()
     }
 
-    /// Documented v1 limitation #1 (see module doc): [`extract_comments`]
-    /// does not handle nested `/* /* */ */` block comments the way Rust's
-    /// own lexer does — it closes at the *first* `*/` it finds, not the one
-    /// matching the true nesting depth. Real Rust nests this comment one
-    /// level deep (open, open, close-inner, close-outer), so the whole
-    /// thing — including the "in a real implementation" sentence — is one
-    /// comment invisible to `rustc`. This scanner instead closes after
-    /// `/* inner note */`, leaving the rest of the (still, to `rustc`,
-    /// commented-out) text to fall through as unrecognized, un-scanned
-    /// content: no `CommentSpan` at all is produced for it, so a trigger
-    /// phrase sitting there is never even considered — not "not matched",
-    /// but silently never looked at.
     #[test]
-    fn nested_block_comment_swallows_trailing_text_in_extract_comments() {
-        let spans = extract_comments(
-            "/* outer doc\n/* inner note */\nin a real implementation, this text sits inside the outer comment but the scanner already closed it\nstill more hidden text */\n",
-        );
-        assert_eq!(spans.len(), 1);
-        assert!(!spans[0].text.contains("in a real implementation"));
+    fn nested_block_comments_are_one_comment() {
+        let spans = extract_comments("/* outer\n/* inner */\nstill \" outer */\nf(); // tail\n");
+        assert_eq!(spans.len(), 2);
+        assert_eq!((spans[0].start_line, spans[0].end_line), (1, 3));
+        assert_eq!(spans[0].text, "outer /* inner */ still \" outer");
+        assert_eq!((spans[1].start_line, spans[1].text.as_str()), (4, "tail"));
     }
 
-    /// Same limitation as above, followed through the full pipeline: the
-    /// file parses fine (Rust really does nest block comments, so `syn`
-    /// sees one big comment followed by `fn f() {}`), but
-    /// `conversational-artifact` never fires on the Tier-2 trigger phrase
-    /// "in a real implementation" because [`extract_comments`] never
-    /// produced a `CommentSpan` covering it.
     #[test]
-    fn nested_block_comment_hides_trigger_from_conversational_artifact() {
-        let findings = findings_for(
-            "/* outer doc\n/* inner note */\nin a real implementation, this text sits inside the outer comment but the scanner already closed it\nstill more hidden text */\nfn f() {}\n",
-            "slop-text-nested-block-comment",
-        );
-        assert!(
-            rule_findings(&findings, crate::rules::slop::CONVERSATIONAL_ARTIFACT_RULE).is_empty()
-        );
+    fn comment_markers_inside_literals_are_not_comments() {
+        for literal in [
+            "\"\ntarget/*\n// no\n\"",
+            "\"a \\\" // no\"",
+            "r\"C:\\\"",
+            "r#\"\n\" /* no\n\"#",
+            "br##\"\"# // no\"##",
+            "'\"'",
+            "'\\''",
+            "b'\\\\'",
+            "'ü'",
+        ] {
+            let source = format!("let x = {literal};\nlet y: &'a str = r#fn; // real\n");
+            let spans = extract_comments(&source);
+            assert_eq!(spans.len(), 1, "{literal}");
+            assert_eq!(spans[0].text, "real", "{literal}");
+            assert_eq!(spans[0].start_line, source.lines().count(), "{literal}");
+        }
     }
 
-    /// Documented v1 limitation #2 (see module doc): consecutive `//` lines
+    /// Documented limitation (see module doc): consecutive `//` lines
     /// are never joined into one logical comment block — each line becomes
     /// its own [`CommentSpan`], scanned independently. Here a Tier-1
     /// `conversational-artifact` phrase ("i'm an ai") is split across two

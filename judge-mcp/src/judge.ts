@@ -86,6 +86,21 @@ function runJudgeProcess({ args, cwd }: JudgeRunOptions): Promise<JudgeRunResult
   });
 }
 
+function isMissingFile(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+/** The analysis errors listed in the artifact at `path`, or "" if there is none. */
+async function readArtifactErrors(path: string): Promise<string> {
+  try {
+    const { errors } = JSON.parse(await readFile(path, "utf8")) as { errors?: unknown[] };
+    return (errors ?? []).join("; ");
+  } catch (err) {
+    if (isMissingFile(err)) return "";
+    throw err;
+  }
+}
+
 /**
  * Runs cargo-judge and returns its parsed `--format json` output.
  *
@@ -102,7 +117,12 @@ function runJudgeProcess({ args, cwd }: JudgeRunOptions): Promise<JudgeRunResult
  *   - 1: findings present. This is NOT an error state for judge — a normal
  *     analysis result — so it is returned like exit 0, not thrown.
  *   - 2: a real analyzer/config error. Thrown as a `JudgeExecutionError`
- *     carrying judge's stderr text.
+ *     carrying judge's stderr text, or the errors listed in the artifact when
+ *     judge reported them there (an incomplete analysis).
+ *
+ * A run that only has a status to report (a saved baseline, no `judge.toml` to
+ * check against) writes no artifact; its status line is returned as
+ * `{ status }`.
  */
 export async function runJudgeJson(options: JudgeRunOptions): Promise<unknown> {
   const outputPath = join(tmpdir(), `judge-mcp-${randomUUID()}.json`);
@@ -112,7 +132,7 @@ export async function runJudgeJson(options: JudgeRunOptions): Promise<unknown> {
     if (result.exitCode === 2) {
       throw new JudgeExecutionError(
         `cargo-judge reported a config/analyzer error (exit 2): ${
-          result.stderr.trim() || "(no stderr output)"
+          result.stderr.trim() || (await readArtifactErrors(outputPath)) || "(no stderr output)"
         }`,
       );
     }
@@ -128,6 +148,10 @@ export async function runJudgeJson(options: JudgeRunOptions): Promise<unknown> {
     try {
       artifact = await readFile(outputPath, "utf8");
     } catch (err) {
+      const status = result.stdout.trim();
+      if (isMissingFile(err) && status) {
+        return { status };
+      }
       throw new JudgeExecutionError(
         `cargo-judge wrote no JSON artifact: ${err instanceof Error ? err.message : String(err)}. ` +
           `First 500 chars of stdout: ${JSON.stringify(result.stdout.slice(0, 500))}. ` +
