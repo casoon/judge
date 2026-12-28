@@ -43,9 +43,15 @@
 //! **Types, traits, consts and statics are judged by references, not by
 //! calls**, as in [`crate::rules::dead_code`]: the call hierarchy only follows
 //! functions, so for these items any reference counts as use, including one
-//! from code that a combination switches off. An associated const or type of a
-//! trait impl is never judged: the trait requires it.
+//! from code that a combination switches off.
+//!
+//! **Not every use is visible.** Trait methods and items, the public API of a
+//! publishable library, proc-macro entries and functions named in a `const` or
+//! `static` can be used without a call or reference in the workspace. As in
+//! `unreachable-from-entry`, they count as used and as entry points for the
+//! functions they call — but only where a combination compiles them in.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use cargo_metadata::CargoOpt;
@@ -54,9 +60,13 @@ use ra_ap_ide::FilePosition;
 use crate::deep::{self, CargoFeatures, DeepContext, DeepError};
 use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Severity};
 use crate::functions::walk_functions;
-use crate::ingest::Workspace;
+use crate::ingest::{EntryPointKind, Workspace};
 use crate::reachability::{self, ReachabilityError};
-use crate::rules::dead_code::{DeadCodeError, reachability_error, walk_type_items};
+use crate::rules::dead_code::{
+    DeadCodeError, for_each_parsed_file, idents_used_in_const_initializers, is_called_invisibly,
+    publishable_crates, reachability_error, walk_type_items,
+};
+use crate::rules::duplication::is_test_source_path;
 
 /// A non-absolute claim: only that no reachability was found under any of the
 /// *configured* combinations, in the examined view — never that the item is
@@ -91,6 +101,10 @@ struct Candidate {
     qualified_name: String,
     /// `false` for a type, trait, const or static — see the module docs.
     is_function: bool,
+    /// Used without a use judge can see — by consumers of a published library,
+    /// through a trait, by Cargo or through a table — so only an item that no
+    /// combination compiles in is reported.
+    used_if_compiled: bool,
     offset: u32,
     line: usize,
 }
@@ -102,28 +116,62 @@ struct Candidate {
 /// same shared walk [`crate::rules::dead_trait_impl::collect_candidates`] uses for
 /// its own candidate collection. A per-file read/parse failure is a
 /// non-fatal, reported error, not a hard stop for the whole run.
-fn collect_candidates(workspace: &Workspace) -> (Vec<Candidate>, Vec<DeadCodeError>) {
+///
+/// Without `include_tests`, test code is left out: nothing outside the tests
+/// is supposed to use it. Build scripts are left out always, Cargo runs them.
+fn collect_candidates(
+    workspace: &Workspace,
+    publishable: &HashSet<String>,
+    include_tests: bool,
+) -> (Vec<Candidate>, Vec<DeadCodeError>) {
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
+    let test_files: HashSet<PathBuf> = workspace
+        .crates
+        .iter()
+        .flat_map(crate::rules::api_surface::cfg_test_files)
+        .collect();
 
-    crate::rules::dead_code::for_each_parsed_file(workspace, &mut errors, |file, ast| {
+    for_each_parsed_file(workspace, &mut errors, |krate, file, ast| {
+        let is_test_file = test_files.contains(&file.path) || is_test_source_path(&file.path);
+        if file.path.file_name().is_some_and(|name| name == "build.rs")
+            || (is_test_file && !include_tests)
+        {
+            return;
+        }
+        let has_public_api = publishable.contains(&krate.name)
+            && krate
+                .entry_points
+                .iter()
+                .any(|entry| entry.kind == EntryPointKind::Lib);
+        let is_public_api =
+            |vis: &syn::Visibility| has_public_api && matches!(vis, syn::Visibility::Public(_));
+        let const_referenced = idents_used_in_const_initializers(ast);
+
         walk_functions(ast, |site| {
+            if site.is_test_context && !include_tests {
+                return;
+            }
             candidates.push(Candidate {
                 file_path: file.path.clone(),
-                qualified_name: site.qualified_name,
                 is_function: true,
+                // A trait's default method has no visibility of its own.
+                used_if_compiled: site.vis.is_none_or(is_public_api)
+                    || is_called_invisibly(&site, &const_referenced),
                 offset: site.ident_span.byte_range().start as u32,
                 line: site.ident_span.start().line,
+                qualified_name: site.qualified_name,
             });
         });
         walk_type_items(ast, |site| {
-            if site.in_trait_impl {
+            if site.is_test_context && !include_tests {
                 return;
             }
             candidates.push(Candidate {
                 file_path: file.path.clone(),
                 qualified_name: site.qualified_name,
                 is_function: false,
+                used_if_compiled: site.in_trait_impl || is_public_api(site.vis),
                 offset: site.ident_span.byte_range().start as u32,
                 line: site.ident_span.start().line,
             });
@@ -215,7 +263,8 @@ pub fn analyze_workspace_with_expand(
         return Ok(report);
     }
 
-    let (candidates, collect_errors) = collect_candidates(workspace);
+    let publishable = publishable_crates(&workspace.root).map_err(DeadCodeError::Metadata)?;
+    let (candidates, collect_errors) = collect_candidates(workspace, &publishable, include_tests);
     report.errors.extend(collect_errors);
 
     // Whether each candidate (by index) was found present-and-reachable
@@ -245,7 +294,23 @@ pub fn analyze_workspace_with_expand(
                 continue;
             }
         };
-        let entry_keys = reachability::entry_keys_from(&entries);
+        let mut entry_keys = reachability::entry_keys_from(&entries);
+        match reachability::implicit_root_keys(workspace, &ctx, &publishable) {
+            Ok(implicit_roots) => entry_keys.extend(implicit_roots),
+            Err(err) => {
+                report.errors.push(reachability_error(err));
+                continue;
+            }
+        }
+
+        for candidate in &candidates {
+            if candidate.is_function
+                && candidate.used_if_compiled
+                && let Ok(Some(file_id)) = ctx.file_id(&candidate.file_path)
+            {
+                entry_keys.insert((file_id, candidate.offset));
+            }
+        }
 
         for (index, candidate) in candidates.iter().enumerate() {
             report.checked += 1;
@@ -265,7 +330,9 @@ pub fn analyze_workspace_with_expand(
                 file_id,
                 offset: candidate.offset.into(),
             };
-            let used = if candidate.is_function {
+            let used = if candidate.used_if_compiled {
+                deep::is_compiled_in(&analysis, position).map_err(ReachabilityError::Deep)
+            } else if candidate.is_function {
                 reachability::is_reachable_from_entry(&graph, &entry_keys, position, include_tests)
             } else {
                 deep::reference_count(&analysis, position, include_tests)
@@ -534,6 +601,110 @@ pub fn under_x() -> GatedByX {
         assert_eq!(
             type_items(&[vec!["x".to_string()]]),
             ["UNUSED_LIMIT", "Unused"]
+        );
+    }
+
+    /// Uses judge cannot see: a trait method called through `println!`, the
+    /// public API of a publishable library, a function in a table. Each counts
+    /// as used where it is compiled in, and test code is not judged at all.
+    #[test]
+    fn implicitly_used_items_are_reported_only_when_no_combination_compiles_them() {
+        let dir = TempDir::new("feature-matrix-implicit-use");
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"library\", \"internal\"]\nresolver = \"2\"\n",
+        )
+        .unwrap();
+        for (name, publish, source) in [
+            (
+                "library",
+                true,
+                r#"pub struct Shown;
+impl std::fmt::Display for Shown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(fmt_helper())
+    }
+}
+fn fmt_helper() -> &'static str {
+    "shown"
+}
+pub fn api() -> u8 {
+    api_helper()
+}
+fn api_helper() -> u8 {
+    1
+}
+pub const API_CONST: u8 = 1;
+static TABLE: [fn(); 1] = [handler];
+fn handler() {
+    handler_helper();
+}
+fn handler_helper() {}
+pub fn run_table() {
+    TABLE[0]();
+}
+fn never_called() {}
+
+#[cfg(feature = "x")]
+pub fn gated_api() {}
+#[cfg(feature = "x")]
+pub struct GatedType;
+#[cfg(feature = "x")]
+impl Clone for Shown {
+    fn clone(&self) -> Self {
+        Shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    const EXPECTED: u8 = 1;
+    fn test_helper() {}
+    #[test]
+    fn works() {
+        test_helper();
+        assert_eq!(super::api(), EXPECTED);
+    }
+}
+"#,
+            ),
+            ("internal", false, "pub fn without_caller() {}\n"),
+        ] {
+            std::fs::create_dir_all(dir.join(name).join("src")).unwrap();
+            std::fs::write(
+                dir.join(name).join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = {publish}\n\n[features]\nx = []\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(dir.join(name).join("src/lib.rs"), source).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("library/tests")).unwrap();
+        std::fs::write(
+            dir.join("library/tests/it.rs"),
+            "fn it_helper() {}\n#[test]\nfn it() {\n    it_helper();\n}\n",
+        )
+        .unwrap();
+        let workspace = crate::ingest::load(Some(&dir.join("Cargo.toml"))).unwrap();
+
+        let report = analyze_workspace(&workspace, &[vec![]], false).unwrap();
+
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let names: Vec<&str> = report
+            .findings
+            .iter()
+            .map(|f| f.location.item_path.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "without_caller",
+                "never_called",
+                "gated_api",
+                "Shown::clone",
+                "GatedType"
+            ]
         );
     }
 

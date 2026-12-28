@@ -54,9 +54,11 @@ is advisory and never fails a verdict. Without `combinations` it does not run.
 - A combination you do not list is never checked. An item used only there is reported.
 - A type, trait, const or static counts as used by any reference, even one in code that the
   combination turns off.
-- Expect false findings in libraries: public functions without a caller in the workspace are
-  reported, and so are trait methods that are only called implicitly, such as `fmt` through
-  `println!`, and their helpers.
+- The public API of a publishable library, trait methods (such as `fmt`, called through `println!`),
+  proc macros and functions named in a `const` or `static` count as used, and so do the functions
+  they call. They are reported only when no combination compiles them in. In a crate with
+  `publish = false`, a public function without a caller is reported.
+- Test code is judged only with `--include-tests`.
 - Every combination loads the workspace once more, so the run gets longer with each one.
 
 ## explain --why-live

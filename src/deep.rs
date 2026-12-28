@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 use ra_ap_hir::{MacroKind, ModuleDef, PathResolution, Semantics};
 use ra_ap_ide::{
-    Analysis, AnalysisHost, FilePosition, FileRange, FindAllRefsConfig, RaFixtureConfig,
-    RootDatabase,
+    Analysis, AnalysisHost, FilePosition, FileRange, FindAllRefsConfig, GotoDefinitionConfig,
+    RaFixtureConfig, RootDatabase,
 };
 use ra_ap_load_cargo::{LoadCargoConfig, ProcMacroServerChoice};
 use ra_ap_project_model::{
@@ -765,6 +765,21 @@ pub fn reference_count(
         .flat_map(|result| result.references.values())
         .map(Vec::len)
         .sum())
+}
+
+/// Whether the item declared at `position` is compiled in under the loaded
+/// `#[cfg]` state. The name of a switched-off item has no definition.
+pub(crate) fn is_compiled_in(
+    analysis: &Analysis,
+    position: FilePosition,
+) -> Result<bool, DeepError> {
+    let config = GotoDefinitionConfig {
+        ra_fixture: RaFixtureConfig::default(),
+    };
+    Ok(analysis
+        .goto_definition(position, &config)
+        .map_err(|err| DeepError::Cancelled(format!("{err:?}")))?
+        .is_some_and(|targets| !targets.info.is_empty()))
 }
 
 /// The set of files that contain at least one genuine reference to the item
