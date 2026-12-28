@@ -83,6 +83,11 @@ fn run_dead_code_deep(
     let workspace = judge::ingest::load(None)?;
     let judge_toml = load_judge_toml(&workspace.root)?;
     let expand = expand || judge_toml.deep.expand;
+    judge::rules::feature_matrix::validate_combinations(
+        &workspace.root,
+        &judge_toml.feature_matrix.combinations,
+    )
+    .map_err(|err| CliError::Config(err.to_string()))?;
 
     // One rust-analyzer load serves every detector below that analyses the
     // default feature set.

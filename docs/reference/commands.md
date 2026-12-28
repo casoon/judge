@@ -30,7 +30,7 @@ installed version.
 | `health [--score]` | Complexity, syntax-level slop signals and an optional 0–100 health score with letter grade. |
 | `dupes --mode strict\|mild\|weak\|semantic` | Duplicated token spans grouped into clone families. Default `mild`, minimum 20 tokens; test code with `--include-tests`. |
 | `deps` | Dependency-kind hygiene and local name-collision checks. Opt-in: `--check-crates-io`, `--check-rustc-lints`, `--audit-json PATH`. `--why CRATE` explains one dependency instead. |
-| `api` | Focused public API surface analysis (`api-surface` remains available). |
+| `api` | Focused public API surface analysis (`api-surface` remains available). With `--features deep` it also reports types of [`internal_crates`](../../guides/boundaries/#internal-crates-in-public-signatures) in public signatures. |
 | `init` | Writes a commented starter `judge.toml` into the workspace root; never overwrites an existing one. |
 | `boundaries` | Crate boundaries from `judge.toml` plus dependency cycles. `--graph dot\|mermaid` prints the crate graph instead. |
 | `module-graph` | `unlinked-file` and `orphan-module` findings from each crate's real `mod` tree. |
@@ -59,7 +59,7 @@ installed version.
 
 | Command | What it does |
 | --- | --- |
-| `dead-code [--include-tests] [--expand]` | `pub` items with no reference from another workspace crate and no reachability from an entry point of their own crate. |
+| `dead-code [--include-tests] [--expand]` | `pub` items with no reference from another workspace crate and no reachability from an entry point of their own crate. Optionally checks configured [feature combinations](../../guides/deep-tier/#feature-combinations). |
 | `explain <item-path> --why-live [--expand]` | The shortest evidenced call path from an entry point to the item. |
 
 `--expand` (or `[deep] expand = true` in `judge.toml`) expands proc macros and loads build-script

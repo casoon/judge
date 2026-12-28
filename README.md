@@ -50,7 +50,7 @@ Pre-1.0 (v0.8.0): interfaces and rules may still change between minor versions; 
 - `cargo judge health [--score]` — current-state complexity, syntax-level slop signals, and an optional health score (see below)
 - `cargo judge dupes --mode strict|mild|weak|semantic [--include-tests]` — duplicated token spans grouped into clone families; test-only code is opt-in
 - `cargo judge deps [--check-crates-io] [--check-rustc-lints] [--audit-json PATH] [--why CRATE]` — dependency-kind hygiene plus local name-collision checks; the crates.io lookups (`phantom-crate`, `phantom-version`, `fresh-low-reputation-dep`, `yanked-dependency`, `dep-single-maintainer`) are opt-in because judge makes no network calls otherwise; `--audit-json` cross-references an already-generated `cargo audit --json` report against the resolved dependency graph (`known-vulnerability`) — judge never runs `cargo-audit` itself; `--why CRATE` shows one dependency's source usages, enabled features, dependency kind, and resolved graph paths instead of running the hygiene checks
-- `cargo judge api` — focused public API surface analysis (the existing `api-surface` name remains available during migration)
+- `cargo judge api` — focused public API surface analysis (the existing `api-surface` name remains available during migration); with `--features deep`, `internal_crates` in `judge.toml` adds a check for internal types in public signatures (see [Crate boundaries](docs/guides/boundaries.md#internal-crates-in-public-signatures))
 - `cargo judge boundaries` — opt-in crate boundaries from `judge.toml`, plus dependency cycles; `--graph dot|mermaid` prints the crate dependency graph itself instead of checking rules
 - `cargo judge errors`, `tests`, `unsafe`, `slop` — focused current-state projections with concrete locations and stated Fast-Tier limits
 - `cargo judge refactor [PATH]` — deterministic, evidence-backed refactoring review queue; `--format json` includes a ranked `next_actions` summary (top 10, derived from the same candidate ranking) alongside the full candidate list; it never invents a patch
@@ -86,7 +86,7 @@ Honest limits:
 
 The Deep Tier loads the workspace into rust-analyzer (`ra_ap_ide`, `ra_ap_load-cargo`) to work with real reference data instead of syntax-level guesses. Building it compiles the `ra_ap_*` crates, which takes noticeably longer than the default build.
 
-- `cargo judge dead-code [--include-tests]` — reports `unused-pub-workspace`: `pub` items with no reference from another workspace crate **and** no reachability from a recognized entry point of their own crate. This means "no use found in the examined view", not proven dead. `--include-tests` counts `#[test]`-only references as usage (off by default). Findings carry evidence (root-set size, searched crates, confidence reason) so you can judge the confidence yourself.
+- `cargo judge dead-code [--include-tests]` — reports `unused-pub-workspace`: `pub` items with no reference from another workspace crate **and** no reachability from a recognized entry point of their own crate. This means "no use found in the examined view", not proven dead. `--include-tests` counts `#[test]`-only references as usage (off by default). Findings carry evidence (root-set size, searched crates, confidence reason) so you can judge the confidence yourself. `[feature_matrix] combinations` in `judge.toml` additionally checks reachability under the feature sets you ship (see [Feature combinations](docs/guides/deep-tier.md#feature-combinations)).
 - `cargo judge explain <item-path> --why-live` — the shortest evidenced call path from a recognized entry point (`fn main` in bins/examples; tests and benches with `--include-tests`; `#[no_mangle]`/`#[export_name]`/`#[wasm_bindgen]` always) to the item. Each edge is classified as `static`/`dynamic`/`macro`/`generated`/`unknown`.
 
 Known limits: by default the workspace is loaded without a proc-macro server and without running build scripts, so code produced by proc macros or `build.rs` is invisible to the analysis. `--expand` (or `[deep] expand = true` in `judge.toml`) loads both; see the [Deep Tier guide](docs/guides/deep-tier.md). Generic registration macros are not recognized either — an item that is only reached through one can be reported as unused.
@@ -169,6 +169,21 @@ for pull-request descriptions, issue comments, or other review handoffs: an
 executive summary, evidence-backed and advisory groups with counts and
 representative locations, and a next-steps section — never a raw per-finding
 dump. It is written to `.judge/judge.md` by default, or to `--output PATH`.
+
+## Suppressing a Finding
+
+To accept a single finding, name the rule and the reason in a comment at the end of the reported
+line or directly before it:
+
+```rust
+// judge-ignore: panic-in-lib — the caller checked that the value is present
+value.unwrap()
+```
+
+The finding is dropped before the baseline, the verdict and the score, and the combined report
+counts it as an inline suppression. A comment without a reason is an error (exit 2). To turn a
+rule off for the whole workspace, set its level in `judge.toml`; see
+[Rules](docs/reference/rules.md#suppress-a-single-finding) for both.
 
 ## Intentional Duplicate Code
 

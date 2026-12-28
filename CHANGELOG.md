@@ -11,6 +11,7 @@ versions were published on crates.io.
 - **Contributors:** the crate is published to crates.io from a tag workflow (`release-crates.yml`) through Trusted Publishing, after approval in the `crates-io` environment.
 - **health, patterns, principles, map, structure, complexity, dead-code:** each source file is now read and parsed once per run (about 3–4× faster on this repository); output is unchanged.
 - **judge-mcp:** `dupes` accepts `include_tests`, `dead_code` and `inspect_symbol` accept `expand` and are no longer marked read-only, because `expand` runs workspace code, and `review` also covers `inspect`, `patterns` and `principles`.
+- **Pages:** the documentation covers `judge-ignore` comments ([Rules](https://casoon.github.io/judge/docs/reference/rules/#suppress-a-single-finding)), `internal_crates` ([Crate boundaries](https://casoon.github.io/judge/docs/guides/boundaries/#internal-crates-in-public-signatures)) and `[feature_matrix] combinations` ([Deep Tier](https://casoon.github.io/judge/docs/guides/deep-tier/#feature-combinations)).
 - **Pages:** the project site uses the current shared theme (0.30.4).
 - **Pages:** the footer links the matching CASOON service page.
 - **Project site:** examples and the start-page terminal scene show judge 0.8.0 output on its own source tree (theme 0.17.1).
@@ -31,7 +32,9 @@ versions were published on crates.io.
 - **dupes, patterns:** `level = "off"` in `judge.toml` also hides the clone families in `dupes` and the candidates in `patterns`.
 - **dupes, map:** out-of-line `#[cfg(test)] mod` files are treated as test code like inline `#[cfg(test)]` modules.
 - **explain:** `--why-live` finds a function in a file module by its full path (`my_crate::parser::parse`, `crate::parser::parse`); it used to report that no such function exists.
+- **feature-gated-dead-code:** types, traits, consts and statics are reported only when nothing refers to them; every one of them used to be reported. The public API of a publishable library, trait methods, proc macros and functions in a `const` or `static` table are reported only when no combination compiles them in, and test code only with `--include-tests`. A combination with an unknown feature is a configuration error (exit 2); it used to be checked without any features.
 - **health:** `--score` exits with 2 when a source file cannot be parsed. Such a file used to count as clean code and could raise the score to 100.
+- **internal-leak:** crates in `internal_crates` with a hyphen in their name or a custom `[lib] name` are matched; they were accepted but never reported.
 - **judge-mcp:** `compare` works again, `save_baseline` no longer reports an error after saving, and an incomplete analysis returns the list of errors.
 - **mutation-survivor:** `--mutants-json` also reads reports whose mutants have no `name`, and a survivor in a file that no longer exists is listed as an analysis error instead of ending the run with 2.
 - **panic-in-lib, unsafe-surface, unsafe-density, integer-cast-risk, api-surface, hardcoded-secret:** `#[test]` functions, inline `#[cfg(test)]` items and files under `tests/` or `benches/` are excluded consistently across security rules; for `panic-in-lib` and `api-surface` the same holds for `examples/` and `build.rs`.

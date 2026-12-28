@@ -36,7 +36,7 @@ use syn::visit::{self, Visit};
 
 use crate::deep::{DeepContext, DeepError, FileId};
 use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Severity};
-use crate::functions::{type_name, walk_functions};
+use crate::functions::{attrs_have_cfg_test, type_name, walk_functions};
 use crate::ingest::{SourceFile, Workspace};
 use crate::rules::boundaries::module_path_for_file;
 
@@ -193,6 +193,9 @@ pub enum DeadCodeError {
     Io(PathBuf, std::io::Error),
     Parse(PathBuf, syn::Error),
     Metadata(cargo_metadata::Error),
+    /// Cargo rejects a `[feature_matrix]` combination, usually because of an
+    /// unknown feature.
+    FeatureCombination(Vec<String>, cargo_metadata::Error),
 }
 
 impl std::fmt::Display for DeadCodeError {
@@ -202,6 +205,10 @@ impl std::fmt::Display for DeadCodeError {
             Self::Io(path, err) => fmt_io_error(f, path, err),
             Self::Parse(path, err) => fmt_parse_error(f, path, err),
             Self::Metadata(err) => write!(f, "failed to read cargo metadata: {err}"),
+            Self::FeatureCombination(combination, err) => write!(
+                f,
+                "[feature_matrix] combination {combination:?} is not usable: {err}"
+            ),
         }
     }
 }
@@ -256,6 +263,12 @@ pub(crate) struct TypeItemSite<'ast> {
     pub(crate) qualified_name: String,
     pub(crate) ident_span: Span,
     pub(crate) vis: &'ast syn::Visibility,
+    /// Whether the item sits in an `impl Trait for Type` block, where the
+    /// trait requires it whether or not anything names it.
+    pub(crate) in_trait_impl: bool,
+    /// Whether the item or an enclosing `mod`, `impl` or `trait` is only
+    /// compiled for tests.
+    pub(crate) is_test_context: bool,
 }
 
 /// Generates the standard visitor callback for declaration kinds that only
@@ -264,7 +277,12 @@ pub(crate) struct TypeItemSite<'ast> {
 macro_rules! visit_emitted_type_item {
     ($method:ident, $node:ty, $traverse:ident) => {
         fn $method(&mut self, node: &'ast $node) {
-            self.emit(&node.ident.to_string(), node.ident.span(), &node.vis);
+            self.emit(
+                &node.ident.to_string(),
+                node.ident.span(),
+                &node.vis,
+                &node.attrs,
+            );
             visit::$traverse(self, node);
         }
     };
@@ -315,6 +333,8 @@ pub(crate) fn walk_type_items<'ast>(
 ) {
     struct Walker<F> {
         path: Vec<String>,
+        in_trait_impl: bool,
+        in_test_context: bool,
         on_item: F,
     }
 
@@ -325,7 +345,13 @@ pub(crate) fn walk_type_items<'ast>(
     }
 
     impl<'ast, F: FnMut(TypeItemSite<'ast>)> Walker<F> {
-        fn emit(&mut self, name: &str, ident_span: Span, vis: &'ast syn::Visibility) {
+        fn emit(
+            &mut self,
+            name: &str,
+            ident_span: Span,
+            vis: &'ast syn::Visibility,
+            attrs: &[syn::Attribute],
+        ) {
             if name == "_" {
                 return;
             }
@@ -334,26 +360,49 @@ pub(crate) fn walk_type_items<'ast>(
                 qualified_name,
                 ident_span,
                 vis,
+                in_trait_impl: self.in_trait_impl,
+                is_test_context: self.in_test_context || attrs_have_cfg_test(attrs),
             });
+        }
+
+        /// Runs `visit` with the test context of an enclosing item's `attrs`.
+        fn scoped(&mut self, attrs: &[syn::Attribute], visit: impl FnOnce(&mut Self)) {
+            let outer = self.in_test_context;
+            self.in_test_context |= attrs_have_cfg_test(attrs);
+            visit(self);
+            self.in_test_context = outer;
         }
     }
 
     impl<'ast, F: FnMut(TypeItemSite<'ast>)> Visit<'ast> for Walker<F> {
-        visit_item_mod_tracking_path!();
+        fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+            if node.content.is_some() {
+                self.path.push(node.ident.to_string());
+                self.scoped(&node.attrs, |walker| visit::visit_item_mod(walker, node));
+                self.path.pop();
+            }
+        }
 
         visit_emitted_type_item!(visit_item_struct, syn::ItemStruct, visit_item_struct);
         visit_emitted_type_item!(visit_item_enum, syn::ItemEnum, visit_item_enum);
 
         fn visit_item_trait(&mut self, node: &'ast syn::ItemTrait) {
-            self.emit(&node.ident.to_string(), node.ident.span(), &node.vis);
+            self.emit(
+                &node.ident.to_string(),
+                node.ident.span(),
+                &node.vis,
+                &node.attrs,
+            );
             self.path.push(node.ident.to_string());
-            visit::visit_item_trait(self, node);
+            self.scoped(&node.attrs, |walker| visit::visit_item_trait(walker, node));
             self.path.pop();
         }
 
         fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
             self.path.push(type_name(&node.self_ty));
-            visit::visit_item_impl(self, node);
+            let outer = std::mem::replace(&mut self.in_trait_impl, node.trait_.is_some());
+            self.scoped(&node.attrs, |walker| visit::visit_item_impl(walker, node));
+            self.in_trait_impl = outer;
             self.path.pop();
         }
 
@@ -373,6 +422,8 @@ pub(crate) fn walk_type_items<'ast>(
 
     let mut walker = Walker {
         path: Vec::new(),
+        in_trait_impl: false,
+        in_test_context: false,
         on_item,
     };
     walker.visit_file(file);
@@ -642,7 +693,9 @@ fn proc_macro_exposed_crates(
 /// comment) — a full, non-`--no-deps` resolve is needed to see `publish` at
 /// all, since [`crate::ingest::load`]'s own `--no-deps` resolve only reads
 /// the workspace member manifests' dependency declarations.
-fn publishable_crates(workspace_root: &Path) -> Result<HashSet<String>, cargo_metadata::Error> {
+pub(crate) fn publishable_crates(
+    workspace_root: &Path,
+) -> Result<HashSet<String>, cargo_metadata::Error> {
     let metadata = load_workspace_metadata(workspace_root)?;
 
     Ok(metadata
@@ -737,7 +790,7 @@ fn parsed_file_or_report(
 pub(crate) fn for_each_parsed_file(
     workspace: &Workspace,
     errors: &mut Vec<DeadCodeError>,
-    mut on_file: impl FnMut(&SourceFile, &syn::File),
+    mut on_file: impl FnMut(&crate::ingest::CrateInfo, &SourceFile, &syn::File),
 ) {
     for krate in &workspace.crates {
         for file in &krate.source_files {
@@ -745,7 +798,7 @@ pub(crate) fn for_each_parsed_file(
                 continue;
             }
             match read_and_parse_file(&file.path) {
-                Ok(parsed) => on_file(file, &parsed.ast),
+                Ok(parsed) => on_file(krate, file, &parsed.ast),
                 Err(err) => errors.push(err),
             }
         }
@@ -1549,14 +1602,9 @@ fn scan_file_for_dead_code(
         // entry, not named in a `const`/`static` initializer of this file,
         // and judged against the entry points plus every function that can be
         // called without a visible call (see `reachability::implicit_root_keys`).
-        let last_ident = site.qualified_name.rsplit("::").next().unwrap_or_default();
-        let exempt = site.in_trait_impl
-            || (site.is_test_context && !include_tests)
+        let exempt = (site.is_test_context && !include_tests)
             || is_build_script
-            || ["proc_macro", "proc_macro_derive", "proc_macro_attribute"]
-                .iter()
-                .any(|attr| crate::reachability::has_attr_ending_in(site.attrs, attr))
-            || const_referenced.contains(last_ident);
+            || is_called_invisibly(&site, &const_referenced);
         if !exempt
             && let Some(syn::Visibility::Inherited | syn::Visibility::Restricted(_)) = site.vis
         {
@@ -1628,10 +1676,26 @@ fn scan_file_for_dead_code(
     });
 }
 
+/// Whether `site` may be called without a call the call hierarchy sees: a
+/// trait-impl method (dispatched through the trait), a proc-macro entry, or a
+/// function named in a `const`/`static` initializer of its file
+/// (`const_referenced`, see [`idents_used_in_const_initializers`]).
+pub(crate) fn is_called_invisibly(
+    site: &crate::functions::FunctionSite<'_>,
+    const_referenced: &HashSet<String>,
+) -> bool {
+    let last_ident = site.qualified_name.rsplit("::").next().unwrap_or_default();
+    site.in_trait_impl
+        || ["proc_macro", "proc_macro_derive", "proc_macro_attribute"]
+            .iter()
+            .any(|attr| crate::reachability::has_attr_ending_in(site.attrs, attr))
+        || const_referenced.contains(last_ident)
+}
+
 /// Names (last path segment) mentioned in the initializer of any `const` or
 /// `static` in `ast`. A function referenced there is live through a table or
 /// registry that the call hierarchy does not see.
-fn idents_used_in_const_initializers(ast: &syn::File) -> HashSet<String> {
+pub(crate) fn idents_used_in_const_initializers(ast: &syn::File) -> HashSet<String> {
     struct Collector {
         idents: HashSet<String>,
         in_initializer: usize,

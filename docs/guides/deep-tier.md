@@ -27,6 +27,40 @@ found in the examined view", not proven dead. `--include-tests` counts `#[test]`
 as usage (off by default). Findings carry their evidence — root-set size, searched crates and the
 reason for the confidence — so you can judge it yourself.
 
+### Feature combinations
+
+By default `dead-code` loads the workspace with all features on. If you ship several feature sets,
+list them in `judge.toml`:
+
+```toml
+[feature_matrix]
+combinations = [
+    ["default"],              # the default features
+    [],                       # no features at all
+    ["default", "extended"],
+]
+```
+
+`dead-code` then also reports `feature-gated-dead-code`: items that no recognised entry point
+reaches under any of the listed combinations. A function behind
+`#[cfg(feature = "legacy")]`, for example, is reported when no combination turns `legacy` on. The rule
+is advisory and never fails a verdict. Without `combinations` it does not run.
+
+- Each list is a complete feature set. Default features are off unless the list names `"default"`.
+- In a workspace, `"extended"` turns the feature on in the crates that have it, and
+  `"my-crate/extended"` in one crate.
+- A combination with a feature that does not exist is a configuration error (exit 2). That includes
+  `"default"` when no crate defines it.
+- A combination you do not list is never checked. An item used only there is reported.
+- A type, trait, const or static counts as used by any reference, even one in code that the
+  combination turns off.
+- The public API of a publishable library, trait methods (such as `fmt`, called through `println!`),
+  proc macros and functions named in a `const` or `static` count as used, and so do the functions
+  they call. They are reported only when no combination compiles them in. In a crate with
+  `publish = false`, a public function without a caller is reported.
+- Test code is judged only with `--include-tests`.
+- Every combination loads the workspace once more, so the run gets longer with each one.
+
 ## explain --why-live
 
 ```sh

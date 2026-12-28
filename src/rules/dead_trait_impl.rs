@@ -216,7 +216,7 @@ fn collect_candidates(workspace: &Workspace) -> (Vec<ImplCandidate>, Vec<DeadCod
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
 
-    crate::rules::dead_code::for_each_parsed_file(workspace, &mut errors, |file, ast| {
+    crate::rules::dead_code::for_each_parsed_file(workspace, &mut errors, |_, file, ast| {
         let mut walker = ImplWalker {
             cfg_test_depth: 0,
             file_path: &file.path,
