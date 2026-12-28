@@ -12,6 +12,7 @@
 //! libraries — the API is undocumented for external use and version-pinned
 //! (`=0.0.342`) for exactly that reason (see todo.md §11 "ra_ap_*-Wartungslast").
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,7 @@ use ra_ap_project_model::{
     CargoConfig, ProjectManifest, ProjectWorkspace, ProjectWorkspaceKind, TargetDirectoryConfig,
 };
 use ra_ap_syntax::ast::{self, HasAttrs, HasName};
-use ra_ap_syntax::{AstNode, SyntaxNode};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken};
 use ra_ap_vfs::{AbsPathBuf, Vfs, VfsPath};
 
 pub use ra_ap_ide::FileId;
@@ -120,9 +121,12 @@ pub struct DeepContext {
     host: AnalysisHost,
     vfs: Vfs,
     expanded: bool,
-    /// Call edges that only exist in generated code — empty without
-    /// `--expand` (see [`GeneratedCalls`]).
-    generated_calls: GeneratedCalls,
+    /// The `--expand` build's target directory, which holds the build-script
+    /// outputs.
+    build_output_dir: Option<PathBuf>,
+    /// Call edges the call hierarchy misses (see [`HiddenCalls`]), collected
+    /// on first use.
+    hidden_calls: OnceCell<HiddenCalls>,
     /// Keeps the proc-macro server process alive for the lifetime of the
     /// analysis — expansions run lazily during queries. `None` without
     /// `--expand`.
@@ -241,7 +245,8 @@ impl DeepContext {
                 host: AnalysisHost::with_database(db),
                 vfs,
                 expanded: false,
-                generated_calls: GeneratedCalls::default(),
+                build_output_dir: None,
+                hidden_calls: OnceCell::new(),
                 _proc_macro_server: None,
             });
         }
@@ -297,22 +302,19 @@ impl DeepContext {
             )));
         };
 
-        let host = AnalysisHost::with_database(db);
-        let generated_calls =
-            collect_generated_calls(host.raw_database(), &vfs, build_output_dir.as_deref());
         Ok(Self {
-            host,
+            host: AnalysisHost::with_database(db),
             vfs,
             expanded: true,
-            generated_calls,
+            build_output_dir,
+            hidden_calls: OnceCell::new(),
             _proc_macro_server: Some(Box::new(proc_macro_server)),
         })
     }
 
-    /// Call edges that only exist in generated code (see
-    /// [`GeneratedCalls`]); empty unless loaded with `expand: true`.
-    pub(crate) fn generated_calls(&self) -> &GeneratedCalls {
-        &self.generated_calls
+    /// Call edges the call hierarchy misses (see [`HiddenCalls`]).
+    pub(crate) fn hidden_calls(&self) -> &HiddenCalls {
+        self.hidden_calls.get_or_init(|| collect_hidden_calls(self))
     }
 
     /// Whether this context was loaded with `--expand` (proc macros
@@ -364,68 +366,80 @@ impl DeepContext {
     }
 }
 
-/// One call edge the call hierarchy (`incoming_calls`) cannot see, found by
-/// walking generated code after an `--expand` load (issue #56).
+/// Where a [`HiddenCall`] is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallOrigin {
+    /// In the authored text at the call site.
+    Authored,
+    /// In the body of a `macro_rules!` macro expanded at the call site.
+    MacroRules,
+    /// In generated code: proc-macro output or a build-script file.
+    Generated,
+}
+
+/// One call edge the call hierarchy (`incoming_calls`) cannot see.
 #[derive(Debug, Clone)]
-pub(crate) struct GeneratedCall {
+pub(crate) struct HiddenCall {
     /// The calling function's position — for a function that is itself
-    /// generated, the start of the source range its name maps back to.
+    /// produced by a macro, the start of the source range its name maps back
+    /// to.
     pub(crate) caller: FilePosition,
     pub(crate) caller_name: String,
     /// The call site, mapped back to a real file.
     pub(crate) site: FileRange,
-    /// The call site only exists in generated code (proc-macro output or a
-    /// build-script file), not in the authored text at `site`.
-    pub(crate) in_generated_code: bool,
+    pub(crate) origin: CallOrigin,
     pub(crate) caller_is_test: bool,
 }
 
-/// Call edges that only exist in generated code — proc-macro expansions
-/// (derive, attribute and function-like proc macros) and build-script output
-/// pulled in with `include!` — keyed by the callee's `(FileId, offset)`.
-/// rust-analyzer's reference search matches identifier text, so it misses a
-/// call whose name only appears after expansion (e.g. the path in
-/// `#[serde(default = "path")]`), and it cannot resolve callers inside an
-/// `include!`d `OUT_DIR` file. Also holds the reverse direction for
-/// generated free functions and inherent methods: authored calls *into*
-/// them. Empty without `--expand`.
+/// Call edges rust-analyzer's call hierarchy misses, keyed by the callee's
+/// `(FileId, offset)`. Its reference search looks for the function's own name
+/// in the authored text, so it does not find
+///
+/// - a call written in the body of a `macro_rules!` macro,
+/// - a call through a renamed import (`use health::run as run_health`),
+/// - with `--expand`, a call whose name only appears in proc-macro output
+///   (e.g. the path in `#[serde(default = "path")]`) or in a build-script file
+///   pulled in with `include!`.
+///
+/// Also holds the reverse direction for functions whose name only exists
+/// after expansion: authored calls *into* them.
 #[derive(Debug, Default)]
-pub(crate) struct GeneratedCalls {
-    callers: HashMap<(FileId, u32), Vec<GeneratedCall>>,
-    generated_functions: HashSet<(FileId, u32)>,
+pub(crate) struct HiddenCalls {
+    callers: HashMap<(FileId, u32), Vec<HiddenCall>>,
+    unnamed_functions: HashSet<(FileId, u32)>,
+    trait_impl_methods: HashSet<(FileId, u32)>,
 }
 
-impl GeneratedCalls {
-    /// Generated-code callers of the function at `key`.
-    pub(crate) fn callers_of(&self, key: (FileId, u32)) -> &[GeneratedCall] {
+impl HiddenCalls {
+    /// The callers of the function at `key` the call hierarchy misses.
+    pub(crate) fn callers_of(&self, key: (FileId, u32)) -> &[HiddenCall] {
         self.callers.get(&key).map_or(&[], Vec::as_slice)
     }
 
-    /// Whether `key` names a function that only exists in generated code —
-    /// the call hierarchy has no position to start from for it.
-    pub(crate) fn is_generated_function(&self, key: (FileId, u32)) -> bool {
-        self.generated_functions.contains(&key)
+    /// Whether `key` stands for a function whose name does not appear in the
+    /// authored text — the call hierarchy has no position to start from for it.
+    pub(crate) fn is_unnamed_function(&self, key: (FileId, u32)) -> bool {
+        self.unnamed_functions.contains(&key)
     }
 
-    fn push(&mut self, callee: (FileId, u32), call: GeneratedCall) {
-        self.callers.entry(callee).or_default().push(call);
+    /// Trait-impl methods outside test code that a macro produces: like
+    /// authored ones, they are called through the trait.
+    pub(crate) fn trait_impl_methods(&self) -> &HashSet<(FileId, u32)> {
+        &self.trait_impl_methods
     }
 }
 
-/// A function that only exists in generated code and is not a trait-impl
-/// method: authored code may call it directly.
-type GeneratedFunction = (ra_ap_hir::Function, (FileId, u32), String);
+/// A local function with its [`HiddenCallCollector::function_key`].
+type KeyedFunction = (ra_ap_hir::Function, (FileId, u32));
 
-/// Walks every local crate's proc-macro expansions and `include!`d
-/// build-script output for calls into local functions (see
-/// [`GeneratedCalls`]).
-fn collect_generated_calls(
-    db: &RootDatabase,
-    vfs: &Vfs,
-    build_output_dir: Option<&Path>,
-) -> GeneratedCalls {
+/// An expansion to search, and whether a proc macro or build script wrote it.
+type Expansion = (SyntaxNode, CallOrigin);
+
+/// Walks every local crate's macro expansions and renamed imports for the
+/// calls listed at [`HiddenCalls`].
+fn collect_hidden_calls(ctx: &DeepContext) -> HiddenCalls {
+    let db = ctx.raw_database();
     ra_ap_hir::attach_db(db, || {
-        let sema = Semantics::new(db);
         let mut local_files = BTreeSet::new();
         for krate in ra_ap_hir::Crate::all(db) {
             if !krate.origin(db).is_local() {
@@ -438,156 +452,308 @@ fn collect_generated_calls(
             }
         }
 
-        let is_build_output = |file_id: FileId| {
-            build_output_dir.is_some_and(|dir| {
-                vfs.file_path(file_id)
-                    .as_path()
-                    .is_some_and(|path| Path::new(path.as_str()).starts_with(dir))
-            })
+        let mut collector = HiddenCallCollector {
+            ctx,
+            db,
+            sema: Semantics::new(db),
+            calls: HiddenCalls::default(),
+            other_names: HashMap::new(),
         };
-        // A node is generated when it maps back into a build-script output
-        // file, or onto source text that is not the node's own text (a
-        // string literal, a derive attribute, …).
-        let is_generated = |node: &SyntaxNode| -> (FileRange, bool) {
-            let range = sema.original_range(node);
-            let file_id = range.file_id.file_id(db);
-            let range = FileRange {
-                file_id,
-                range: range.range,
-            };
-            if is_build_output(file_id) {
-                return (range, true);
-            }
-            let source = sema.parse_guess_edition(file_id);
-            let text = source.syntax().text();
-            let authored = range.range.end() <= text.len()
-                && text.slice(range.range).to_string() == node.text().to_string();
-            (range, !authored)
-        };
-
-        let mut calls = GeneratedCalls::default();
-        let mut generated_named: Vec<GeneratedFunction> = Vec::new();
         for &file_id in &local_files {
-            let source = sema.parse_guess_edition(file_id);
-            let mut roots: Vec<SyntaxNode> = Vec::new();
+            let source = collector.sema.parse_guess_edition(file_id);
+            let mut expansions: Vec<Expansion> = Vec::new();
             for node in source.syntax().descendants() {
-                roots.extend(expansions_at(&sema, db, &node));
+                if let Some(use_tree) = ast::UseTree::cast(node.clone()) {
+                    collector.record_renamed_import(&use_tree);
+                }
+                expansions.extend(collector.expansions_at(&node, CallOrigin::MacroRules));
             }
             // Macro calls inside an expansion (e.g. a proc macro emitting
             // `include!`) are expanded too, to a fixed depth.
             let mut depth = 0;
-            while !roots.is_empty() && depth < 4 {
+            while !expansions.is_empty() && depth < 4 {
                 let mut nested = Vec::new();
-                for root in &roots {
+                for (root, origin) in &expansions {
                     for node in root.descendants() {
                         if ast::MacroCall::can_cast(node.kind()) {
-                            nested.extend(expansions_at(&sema, db, &node));
+                            nested.extend(collector.expansions_at(&node, *origin));
                         }
-                        record_generated_call(
-                            &sema,
-                            db,
-                            &node,
-                            &is_generated,
-                            &mut calls,
-                            &mut generated_named,
-                        );
+                        if let Some(function) = ast::Fn::cast(node.clone()) {
+                            collector.record_expanded_function(&function);
+                        }
+                        collector.record_expanded_call(&node, *origin);
                     }
                 }
-                roots = nested;
+                expansions = nested;
                 depth += 1;
             }
         }
-
-        // Authored calls into generated free functions and inherent methods
-        // (e.g. `main` calling a function a build script wrote): the call
-        // hierarchy cannot resolve the generated definition's position, so
-        // search the authored text the same way it would.
-        for (function, callee_key, name) in generated_named {
-            for &file_id in &local_files {
-                let source = sema.parse_guess_edition(file_id);
-                let text = source.syntax().text().to_string();
-                for (offset, _) in text.match_indices(name.as_str()) {
-                    let Some(name_ref) = source
-                        .syntax()
-                        .token_at_offset((offset as u32).into())
-                        .find(|token| token.text() == name)
-                        .and_then(|token| token.parent())
-                        .and_then(ast::NameRef::cast)
-                    else {
-                        continue;
-                    };
-                    if resolve_function(&sema, &name_ref) != Some(function) {
-                        continue;
-                    }
-                    let Some(caller_fn) = name_ref.syntax().ancestors().find_map(ast::Fn::cast)
-                    else {
-                        continue;
-                    };
-                    let Some(caller_name) = caller_fn.name() else {
-                        continue;
-                    };
-                    calls.push(
-                        callee_key,
-                        GeneratedCall {
-                            caller: FilePosition {
-                                file_id,
-                                offset: caller_name.syntax().text_range().start(),
-                            },
-                            caller_name: caller_name.text().to_string(),
-                            site: FileRange {
-                                file_id,
-                                range: name_ref.syntax().text_range(),
-                            },
-                            in_generated_code: false,
-                            caller_is_test: sema
-                                .to_def(&caller_fn)
-                                .is_some_and(|def| def.is_test(db)),
-                        },
-                    );
-                }
-            }
+        for &file_id in &local_files {
+            collector.record_calls_by_other_name(file_id);
         }
-        calls
+        collector.calls
     })
 }
 
-/// The proc-macro expansions (and `include!` expansions) rooted at `node`:
-/// a derive-annotated ADT's custom derives, an item's attribute proc macro,
-/// or a function-like proc macro / `include!` call. Built-in derives and
-/// attributes, and `macro_rules!` macros, are not generated code in the
-/// `--expand` sense and are skipped.
-fn expansions_at(
-    sema: &Semantics<'_, RootDatabase>,
-    db: &RootDatabase,
-    node: &SyntaxNode,
-) -> Vec<SyntaxNode> {
-    let mut roots = Vec::new();
-    if let Some(adt) = ast::Adt::cast(node.clone()) {
-        for meta in adt.attrs().filter_map(|attr| attr.meta()) {
-            if let Some(expansions) = sema.expand_derive_macro(&meta) {
-                roots.extend(expansions.into_iter().flatten().map(|it| it.value));
+struct HiddenCallCollector<'a> {
+    ctx: &'a DeepContext,
+    db: &'a RootDatabase,
+    sema: Semantics<'a, RootDatabase>,
+    calls: HiddenCalls,
+    /// Functions callable by a name their definition does not show in the
+    /// authored text — a renamed import, or a function a macro names — with
+    /// their keys.
+    other_names: HashMap<String, Vec<KeyedFunction>>,
+}
+
+impl HiddenCallCollector<'_> {
+    /// The macro expansions rooted at `node`: a `macro_rules!` or built-in
+    /// macro call and, with `--expand`, a derive-annotated ADT's custom
+    /// derives, an item's attribute proc macro, or a function-like proc macro
+    /// / `include!` call. Built-in derives and attributes are skipped.
+    /// `origin` is that of the code `node` is in.
+    fn expansions_at(&self, node: &SyntaxNode, origin: CallOrigin) -> Vec<Expansion> {
+        let (sema, db) = (&self.sema, self.db);
+        let mut expansions = Vec::new();
+        if let Some(call) = ast::MacroCall::cast(node.clone())
+            && let Some(mac) = sema.resolve_macro_call(&call)
+        {
+            let kind = mac.kind(db);
+            let is_generator = kind == MacroKind::ProcMacro
+                || (kind == MacroKind::DeclarativeBuiltIn && mac.name(db).as_str() == "include");
+            if (!is_generator || self.ctx.is_expanded())
+                && let Some(expansion) = sema.expand_macro_call(&call)
+            {
+                let origin = if is_generator {
+                    CallOrigin::Generated
+                } else {
+                    origin
+                };
+                expansions.push((expansion.value, origin));
+            }
+        }
+        if !self.ctx.is_expanded() {
+            return expansions;
+        }
+        if let Some(adt) = ast::Adt::cast(node.clone()) {
+            for meta in adt.attrs().filter_map(|attr| attr.meta()) {
+                if let Some(derived) = sema.expand_derive_macro(&meta) {
+                    let derived = derived.into_iter().flatten();
+                    expansions.extend(derived.map(|it| (it.value, CallOrigin::Generated)));
+                }
+            }
+        }
+        if let Some(item) = ast::Item::cast(node.clone())
+            && sema
+                .resolve_attr_macro_call(&item)
+                .is_some_and(|mac| mac.kind(db) == MacroKind::Attr)
+            && let Some(expansion) = sema.expand_attr_macro(&item)
+        {
+            expansions.push((expansion.value.value, CallOrigin::Generated));
+        }
+        expansions
+    }
+
+    /// The source range `node` maps back to, and whether its text is written
+    /// there. It is not when `node` maps into a build-script output file or
+    /// onto other text: a macro call, a string literal, a derive attribute, …
+    fn source_range(&self, node: &SyntaxNode) -> (FileRange, bool) {
+        let range = self.sema.original_range(node);
+        let file_id = range.file_id.file_id(self.db);
+        let range = FileRange {
+            file_id,
+            range: range.range,
+        };
+        let is_build_output = self.ctx.build_output_dir.as_ref().is_some_and(|dir| {
+            self.ctx
+                .file_path(file_id)
+                .is_some_and(|path| path.starts_with(dir))
+        });
+        if is_build_output {
+            return (range, false);
+        }
+        let source = self.sema.parse_guess_edition(file_id);
+        let text = source.syntax().text();
+        let authored = range.range.end() <= text.len() && text.slice(range.range) == node.text();
+        (range, authored)
+    }
+
+    /// The `(FileId, offset)` key of `function`'s name — the identifier start
+    /// for an authored function, the start of the mapped-back range for one a
+    /// macro produces.
+    fn function_key(&self, function: ra_ap_hir::Function) -> Option<(FileId, u32)> {
+        let source = self.sema.source(function)?;
+        let range = self.sema.original_range(source.value.name()?.syntax());
+        Some((range.file_id.file_id(self.db), range.range.start().into()))
+    }
+
+    /// Notes `use path::to::function as name`, so that calls to `name` count
+    /// as calls to the function.
+    fn record_renamed_import(&mut self, use_tree: &ast::UseTree) {
+        if let Some(name) = use_tree.rename().and_then(|rename| rename.name())
+            && let Some(path) = use_tree.path()
+            && let Some(PathResolution::Def(ModuleDef::Function(function))) =
+                self.sema.resolve_path(&path)
+            && function
+                .module(self.db)
+                .krate(self.db)
+                .origin(self.db)
+                .is_local()
+            && let Some(key) = self.function_key(function)
+        {
+            self.add_other_name(name.text().to_string(), function, key);
+        }
+    }
+
+    fn add_other_name(&mut self, name: String, function: ra_ap_hir::Function, key: (FileId, u32)) {
+        self.other_names
+            .entry(name)
+            .or_default()
+            .push((function, key));
+    }
+
+    /// Notes a function found in an expansion: a trait-impl method as called
+    /// through its trait, any other one whose name is not authored as
+    /// callable by that name.
+    fn record_expanded_function(&mut self, function: &ast::Fn) {
+        let (Some(name), Some(def)) = (function.name(), self.sema.to_def(function)) else {
+            return;
+        };
+        let (range, authored) = self.source_range(name.syntax());
+        let key = (range.file_id, range.range.start().into());
+        if !authored {
+            self.calls.unnamed_functions.insert(key);
+        }
+        let ancestors = || self.sema.ancestors_with_macros(function.syntax().clone());
+        let is_macro_layer = |node: &SyntaxNode| {
+            matches!(
+                node.kind(),
+                SyntaxKind::MACRO_ITEMS | SyntaxKind::MACRO_CALL
+            )
+        };
+        let in_trait_impl = ancestors()
+            .skip(1)
+            .find(|node| !is_macro_layer(node))
+            .and_then(ast::AssocItemList::cast)
+            .and_then(|list| list.syntax().parent())
+            .and_then(ast::Impl::cast)
+            .is_some_and(|imp| imp.trait_().is_some());
+        if in_trait_impl {
+            let in_test_module = ancestors()
+                .filter_map(ast::Module::cast)
+                .flat_map(|module| module.attrs())
+                .any(|attr| attr.syntax().text().to_string().replace(' ', "") == "#[cfg(test)]");
+            if !in_test_module {
+                self.calls.trait_impl_methods.insert(key);
+            }
+        } else if !authored {
+            self.add_other_name(name.text().to_string(), def, key);
+        }
+    }
+
+    /// Records the call into a local function at `node` (a path expression or
+    /// method call in an expansion) when it is not written at the source it
+    /// maps back to — the call hierarchy finds it otherwise.
+    fn record_expanded_call(&mut self, node: &SyntaxNode, origin: CallOrigin) {
+        let site = if let Some(path_expr) = ast::PathExpr::cast(node.clone()) {
+            path_expr
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+        } else {
+            ast::MethodCallExpr::cast(node.clone()).and_then(|call| call.name_ref())
+        };
+        let Some(site) = site else { return };
+        let (range, authored) = self.source_range(site.syntax());
+        if authored {
+            return;
+        }
+        if let Some(callee) = resolve_function(&self.sema, &site)
+            && callee
+                .module(self.db)
+                .krate(self.db)
+                .origin(self.db)
+                .is_local()
+            && let Some(key) = self.function_key(callee)
+        {
+            self.push_call(key, &site, range, origin);
+        }
+    }
+
+    /// Records the authored calls in `file_id` that use one of the
+    /// `other_names`, inside macro arguments too.
+    fn record_calls_by_other_name(&mut self, file_id: FileId) {
+        let source = self.sema.parse_guess_edition(file_id);
+        let tokens = source
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == SyntaxKind::IDENT);
+        for token in tokens {
+            let Some(functions) = self.other_names.get(token.text()).cloned() else {
+                continue;
+            };
+            let name_ref = |token: SyntaxToken| token.parent().and_then(ast::NameRef::cast);
+            let sites: Vec<ast::NameRef> = match name_ref(token.clone()) {
+                Some(site) => vec![site],
+                None => {
+                    let descended = self.sema.descend_into_macros_exact(token.clone());
+                    descended.into_iter().filter_map(name_ref).collect()
+                }
+            };
+            for site in sites {
+                let Some(callee) = resolve_function(&self.sema, &site) else {
+                    continue;
+                };
+                let Some((_, key)) = functions.iter().find(|(function, _)| *function == callee)
+                else {
+                    continue;
+                };
+                let range = FileRange {
+                    file_id,
+                    range: token.text_range(),
+                };
+                self.push_call(*key, &site, range, CallOrigin::Authored);
             }
         }
     }
-    if let Some(item) = ast::Item::cast(node.clone())
-        && sema
-            .resolve_attr_macro_call(&item)
-            .is_some_and(|mac| mac.kind(db) == MacroKind::Attr)
-        && let Some(expansion) = sema.expand_attr_macro(&item)
-    {
-        roots.push(expansion.value.value);
+
+    /// Records a call at `site` (mapped back to `range`) to the function at
+    /// `callee`. A site outside any function has no caller to record.
+    fn push_call(
+        &mut self,
+        callee: (FileId, u32),
+        site: &ast::NameRef,
+        range: FileRange,
+        origin: CallOrigin,
+    ) {
+        let Some((name, caller)) = self
+            .sema
+            .ancestors_with_macros(site.syntax().clone())
+            .find_map(ast::Fn::cast)
+            .and_then(|function| Some((function.name()?, function)))
+        else {
+            return;
+        };
+        let (caller_range, _) = self.source_range(name.syntax());
+        self.calls
+            .callers
+            .entry(callee)
+            .or_default()
+            .push(HiddenCall {
+                caller: FilePosition {
+                    file_id: caller_range.file_id,
+                    offset: caller_range.range.start(),
+                },
+                caller_name: name.text().to_string(),
+                site: range,
+                origin,
+                caller_is_test: self
+                    .sema
+                    .to_def(&caller)
+                    .is_some_and(|def| def.is_test(self.db)),
+            });
     }
-    if let Some(call) = ast::MacroCall::cast(node.clone())
-        && sema.resolve_macro_call(&call).is_some_and(|mac| {
-            mac.kind(db) == MacroKind::ProcMacro
-                || (mac.kind(db) == MacroKind::DeclarativeBuiltIn
-                    && mac.name(db).as_str() == "include")
-        })
-        && let Some(expansion) = sema.expand_macro_call(&call)
-    {
-        roots.push(expansion.value);
-    }
-    roots
 }
 
 /// The function a path expression or method call at `name_ref` resolves to.
@@ -604,95 +770,6 @@ pub(crate) fn resolve_function(
         PathResolution::Def(ModuleDef::Function(function)) => Some(function),
         _ => None,
     }
-}
-
-/// The `(FileId, offset)` key of `function`'s name — the identifier start
-/// for an authored function, the start of the mapped-back range for a
-/// generated one.
-fn function_key(
-    sema: &Semantics<'_, RootDatabase>,
-    db: &RootDatabase,
-    function: ra_ap_hir::Function,
-) -> Option<(FileId, u32)> {
-    let source = sema.source(function)?;
-    let name = source.value.name()?;
-    let range = sema.original_range(name.syntax());
-    Some((range.file_id.file_id(db), u32::from(range.range.start())))
-}
-
-/// Records one call into a local function found at `node` (a path
-/// expression or method call inside generated code), when the call site
-/// really is generated.
-fn record_generated_call(
-    sema: &Semantics<'_, RootDatabase>,
-    db: &RootDatabase,
-    node: &SyntaxNode,
-    is_generated: &dyn Fn(&SyntaxNode) -> (FileRange, bool),
-    calls: &mut GeneratedCalls,
-    generated_named: &mut Vec<GeneratedFunction>,
-) {
-    let (callee, site_node) = if let Some(path_expr) = ast::PathExpr::cast(node.clone()) {
-        let Some(path) = path_expr.path() else { return };
-        match sema.resolve_path(&path) {
-            Some(PathResolution::Def(ModuleDef::Function(function))) => {
-                (function, path.syntax().clone())
-            }
-            _ => return,
-        }
-    } else if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
-        let (Some(function), Some(name_ref)) = (sema.resolve_method_call(&call), call.name_ref())
-        else {
-            return;
-        };
-        (function, name_ref.syntax().clone())
-    } else {
-        return;
-    };
-    if !callee.module(db).krate(db).origin(db).is_local() {
-        return;
-    }
-    let (site, true) = is_generated(&site_node) else {
-        return;
-    };
-    let Some(callee_key) = function_key(sema, db, callee) else {
-        return;
-    };
-    let Some(caller_fn) = site_node.ancestors().find_map(ast::Fn::cast) else {
-        return;
-    };
-    let Some(caller_name) = caller_fn.name() else {
-        return;
-    };
-    let (caller_range, caller_generated) = is_generated(caller_name.syntax());
-    let caller_key = (caller_range.file_id, u32::from(caller_range.range.start()));
-    let caller_def = sema.to_def(&caller_fn);
-    if caller_generated && calls.generated_functions.insert(caller_key) {
-        let in_trait_impl = caller_fn
-            .syntax()
-            .parent()
-            .and_then(ast::AssocItemList::cast)
-            .and_then(|list| list.syntax().parent())
-            .and_then(ast::Impl::cast)
-            .is_some_and(|imp| imp.trait_().is_some());
-        if let Some(def) = caller_def
-            && !in_trait_impl
-        {
-            generated_named.push((def, caller_key, caller_name.text().to_string()));
-        }
-    }
-    calls.push(
-        callee_key,
-        GeneratedCall {
-            caller: FilePosition {
-                file_id: caller_range.file_id,
-                offset: caller_range.range.start(),
-            },
-            caller_name: caller_name.text().to_string(),
-            site,
-            in_generated_code: true,
-            caller_is_test: caller_def.is_some_and(|def| def.is_test(db)),
-        },
-    );
 }
 
 /// Fallibly converts `path` into the absolute UTF-8 form the analysis vfs
