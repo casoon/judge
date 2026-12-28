@@ -39,6 +39,7 @@ use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Sev
 use crate::functions::{attrs_have_cfg_test, type_name, walk_functions};
 use crate::ingest::{SourceFile, Workspace};
 use crate::rules::boundaries::module_path_for_file;
+use crate::rules::duplication::is_test_source_path;
 
 pub const UNUSED_PUB_WORKSPACE_RULE: &str = "unused-pub-workspace";
 /// Bump when the unused-pub-workspace rule's logic changes (see todo.md §5
@@ -1351,6 +1352,15 @@ fn check_unreachable_from_entry(
     report: &mut WorkspaceDeadCode,
 ) {
     let position = checked_position(report, file_id, offset);
+    // Switched off by `#[cfg]` in this load, and so are its callers.
+    match crate::deep::is_compiled_in(analysis.analysis(), position) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => {
+            report.errors.push(DeadCodeError::Deep(err));
+            return;
+        }
+    }
 
     let evidence = serde_json::json!({
         "tier": "deep",
@@ -1550,6 +1560,7 @@ fn scan_file_for_dead_code(
     file_id: FileId,
     krate_name: &str,
     include_tests: bool,
+    is_test_file: bool,
     private_check_keys: &std::collections::HashSet<(FileId, u32)>,
     rule_id: &str,
     severity: Severity,
@@ -1602,7 +1613,7 @@ fn scan_file_for_dead_code(
         // entry, not named in a `const`/`static` initializer of this file,
         // and judged against the entry points plus every function that can be
         // called without a visible call (see `reachability::implicit_root_keys`).
-        let exempt = (site.is_test_context && !include_tests)
+        let exempt = ((site.is_test_context || is_test_file) && !include_tests)
             || is_build_script
             || is_called_invisibly(&site, &const_referenced);
         if !exempt
@@ -1818,6 +1829,7 @@ pub fn analyze_workspace_with(
             )
         };
 
+        let cfg_test_files = crate::rules::api_surface::cfg_test_files(krate);
         for file in &krate.source_files {
             if !file.kind.is_locally_reportable() {
                 continue;
@@ -1833,6 +1845,8 @@ pub fn analyze_workspace_with(
             };
             let ast = &parsed.ast;
 
+            let is_test_file =
+                cfg_test_files.contains(&file.path) || is_test_source_path(&file.path);
             scan_file_for_dead_code(
                 &graph,
                 &crate_of_file,
@@ -1847,6 +1861,7 @@ pub fn analyze_workspace_with(
                 file_id,
                 &krate.name,
                 include_tests,
+                is_test_file,
                 &private_check_keys,
                 rule_id,
                 severity,
@@ -2544,6 +2559,188 @@ mod tests {
         assert!(rules_for("LIMIT").is_empty(), "{:?}", report.findings);
         assert!(rules_for("FIXTURE").contains(&TEST_ONLY_PUB_RULE));
         assert_eq!(rules_for("NeverNamed"), [UNUSED_PUB_API_RULE]);
+    }
+
+    /// Every function here except `truly_dead` is used (rustc agrees), but
+    /// through a call the call hierarchy does not find on its own: a renamed
+    /// import, a `macro_rules!` body, or a function a macro produces. Test
+    /// helpers and functions switched off by `#[cfg]` are no candidates.
+    #[test]
+    fn a_private_fn_used_through_a_rename_or_a_macro_is_not_flagged() {
+        let dir = TempDir::new("dead-code-hidden-calls");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        for (path, content) in [
+            (
+                "Cargo.toml",
+                r#"[package]
+name = "hidden-calls"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+deep = []
+"#,
+            ),
+            (
+                "src/main.rs",
+                r#"mod health;
+mod visit;
+#[cfg(test)]
+mod main_tests;
+
+use health::run as run_health;
+
+macro_rules! call_from_body {
+    ($x:expr) => {{
+        let value = $x;
+        only_in_macro_body(value)
+    }};
+}
+
+macro_rules! make_fn {
+    ($helper:ident) => {
+        fn generated_free() -> i32 {
+            $helper()
+        }
+    };
+}
+make_fn!(passed_to_generated_fn);
+
+fn only_in_macro_body(x: i32) -> i32 {
+    x
+}
+fn passed_to_generated_fn() -> i32 {
+    1
+}
+
+#[cfg(not(feature = "deep"))]
+fn switched_off() {}
+
+fn truly_dead() {}
+
+mod dispatch {
+    use crate::run_health;
+    pub(crate) fn go() {
+        println!("{}", run_health());
+    }
+}
+
+fn main() {
+    #[cfg(not(feature = "deep"))]
+    switched_off();
+    dispatch::go();
+    println!("{}", call_from_body!(2));
+    println!("{}", generated_free());
+    println!("{:?}", visit::Counter(1).clone());
+}
+"#,
+            ),
+            (
+                "src/health.rs",
+                r#"pub(crate) fn run() -> i32 {
+    below_run()
+}
+fn below_run() -> i32 {
+    3
+}
+"#,
+            ),
+            (
+                "src/visit.rs",
+                r#"pub(crate) struct Counter(pub(crate) i32);
+
+macro_rules! clone_via {
+    ($check:ident) => {
+        fn clone(&self) -> Self {
+            self.$check();
+            self.body_named();
+            Counter(self.0)
+        }
+    };
+}
+
+impl Clone for Counter {
+    clone_via!(passed_by_name);
+}
+
+impl std::fmt::Debug for Counter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl Counter {
+    fn passed_by_name(&self) {}
+    fn body_named(&self) {}
+}
+"#,
+            ),
+            (
+                "src/main_tests.rs",
+                r#"fn test_helper() -> i32 {
+    1
+}
+
+#[test]
+fn a_test() {
+    assert_eq!(test_helper(), 1);
+}
+"#,
+            ),
+            (
+                "tests/it.rs",
+                r#"fn integration_helper() -> i32 {
+    1
+}
+
+#[test]
+fn b_test() {
+    assert_eq!(integration_helper(), 1);
+}
+"#,
+            ),
+        ] {
+            std::fs::write(dir.join(path), content).unwrap();
+        }
+
+        let workspace = crate::ingest::load(Some(&dir.join("Cargo.toml"))).unwrap();
+        let ctx = DeepContext::load(&workspace.root).unwrap();
+        for include_tests in [false, true] {
+            let report = analyze_workspace_with(&ctx, &workspace, include_tests).unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            let unreachable: Vec<&str> = report
+                .findings
+                .iter()
+                .filter(|f| f.rule == UNREACHABLE_FROM_ENTRY_RULE)
+                .map(|f| f.location.item_path.as_str())
+                .collect();
+            assert_eq!(
+                unreachable,
+                ["truly_dead"],
+                "include_tests: {include_tests}"
+            );
+        }
+
+        use crate::reachability::{CallKind, WhyLive, why_live_in};
+        let steps = |item: &str| match why_live_in(&ctx, &workspace, item, false).unwrap() {
+            WhyLive::Path(path) => path
+                .into_iter()
+                .map(|step| (step.qualified_name, step.kind))
+                .collect::<Vec<_>>(),
+            WhyLive::NotReachable => panic!("no path to {item}"),
+        };
+        assert_eq!(
+            steps("only_in_macro_body"),
+            [
+                ("only_in_macro_body".to_string(), None),
+                ("main".to_string(), Some(CallKind::Macro)),
+            ]
+        );
+        let below_run = steps("below_run");
+        let names: Vec<&str> = below_run.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["below_run", "run", "go", "main"]);
     }
 
     #[test]

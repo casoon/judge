@@ -27,7 +27,7 @@ use ra_ap_ide::{
 };
 use ra_ap_syntax::{AstNode, TextRange, ast};
 
-use crate::deep::{DeepContext, DeepError, FileId, GeneratedCalls};
+use crate::deep::{CallOrigin, DeepContext, DeepError, FileId, HiddenCalls};
 use crate::functions::walk_functions;
 use crate::ingest::{EntryPointKind, SourceKind, Workspace};
 use crate::rules::boundaries::module_path_for_file;
@@ -98,8 +98,8 @@ pub enum CallKind {
     /// Dispatch through a `dyn Trait` object, a stored function pointer, or
     /// a closure value — the concrete callee isn't fixed at this call site.
     Dynamic,
-    /// The call site sits inside a macro invocation's input (a
-    /// `macro_rules!` call), or its containing item has a derive/attribute
+    /// The call site sits inside a macro invocation's input or the body of a
+    /// `macro_rules!` macro, or its containing item has a derive/attribute
     /// macro applied.
     Macro,
     /// The call site is in a source file classified as generated (see
@@ -330,7 +330,8 @@ pub(crate) fn entry_point_positions(
 /// Positions of functions outside test code that may be called without a call
 /// the call hierarchy sees, and so count as roots when judging *private*
 /// functions: trait-impl methods and trait default methods of every crate
-/// (called through the trait, an operator or a macro such as `println!`), and
+/// (called through the trait, an operator or a macro such as `println!`),
+/// including the trait-impl methods a macro produces, and
 /// the `pub` functions of every library crate in `publishable` (called by
 /// consumers outside the workspace).
 pub(crate) fn implicit_root_keys(
@@ -338,7 +339,7 @@ pub(crate) fn implicit_root_keys(
     ctx: &DeepContext,
     publishable: &HashSet<String>,
 ) -> Result<HashSet<(FileId, u32)>, ReachabilityError> {
-    let mut keys = HashSet::new();
+    let mut keys = ctx.hidden_calls().trait_impl_methods().clone();
     for krate in &workspace.crates {
         let has_public_api = publishable.contains(&krate.name)
             && krate
@@ -453,25 +454,28 @@ pub(crate) fn position_key(position: FilePosition) -> (FileId, u32) {
 }
 
 /// The call graph a reachability search walks: rust-analyzer's call
-/// hierarchy plus, after an `--expand` load, the call edges that only exist
-/// in generated code (see [`GeneratedCalls`]; empty otherwise, so an
-/// unexpanded search is unchanged).
+/// hierarchy plus the call edges it misses: calls written in macros or
+/// generated code, and through renamed imports (see [`HiddenCalls`]).
 #[derive(Clone, Copy)]
 pub(crate) struct CallGraph<'a> {
     analysis: &'a Analysis,
-    generated: &'a GeneratedCalls,
+    hidden: &'a HiddenCalls,
 }
 
 impl<'a> CallGraph<'a> {
     pub(crate) fn new(analysis: &'a Analysis, ctx: &'a DeepContext) -> Self {
         Self {
             analysis,
-            generated: ctx.generated_calls(),
+            hidden: ctx.hidden_calls(),
         }
     }
 
-    /// [`crate::deep::referencing_files`], plus the files of generated call
-    /// sites into the item at `position`.
+    pub(crate) fn analysis(&self) -> &'a Analysis {
+        self.analysis
+    }
+
+    /// [`crate::deep::referencing_files`], plus the files of the call sites
+    /// into the item at `position` that it misses.
     pub(crate) fn referencing_files(
         &self,
         position: FilePosition,
@@ -479,7 +483,7 @@ impl<'a> CallGraph<'a> {
     ) -> Result<HashSet<FileId>, DeepError> {
         let mut files = crate::deep::referencing_files(self.analysis, position, include_tests)?;
         files.extend(
-            self.generated
+            self.hidden
                 .callers_of(position_key(position))
                 .iter()
                 .filter(|call| include_tests || !call.caller_is_test)
@@ -490,9 +494,8 @@ impl<'a> CallGraph<'a> {
 }
 
 /// One caller found by [`deterministic_callers`]: its position, display
-/// name, the call-site ranges, and whether the call only exists in
-/// generated code.
-type Caller = (FilePosition, String, Vec<FileRange>, bool);
+/// name, the call-site ranges, and where the call is written.
+type Caller = (FilePosition, String, Vec<FileRange>, CallOrigin);
 
 /// Collects `position`'s callers via `incoming_calls`, resolved to a
 /// `FilePosition` at each caller's focus (or full) range, sorted by
@@ -506,13 +509,10 @@ fn deterministic_callers(
     config: &CallHierarchyConfig<'_>,
     position: FilePosition,
 ) -> Result<Vec<Caller>, ReachabilityError> {
-    // A function that only exists in generated code has no position the
-    // call hierarchy can start from; its callers come from the generated
+    // A function whose name only exists after macro expansion has no position
+    // the call hierarchy can start from; its callers come from the hidden
     // call index alone.
-    let callers = if graph
-        .generated
-        .is_generated_function(position_key(position))
-    {
+    let callers = if graph.hidden.is_unnamed_function(position_key(position)) {
         Vec::new()
     } else {
         // Three-state, not two: `None` means the position didn't resolve to
@@ -547,13 +547,13 @@ fn deterministic_callers(
                 caller_position,
                 call_item.target.name.as_str().to_string(),
                 ranges,
-                false,
+                CallOrigin::Authored,
             )
         })
         .collect();
     callers.extend(
         graph
-            .generated
+            .hidden
             .callers_of(position_key(position))
             .iter()
             .filter(|call| !(config.exclude_tests && call.caller_is_test))
@@ -562,7 +562,7 @@ fn deterministic_callers(
                     call.caller,
                     call.caller_name.clone(),
                     vec![call.site],
-                    call.in_generated_code,
+                    call.origin,
                 )
             }),
     );
@@ -596,7 +596,7 @@ pub(crate) fn is_reachable_from_entry(
     let mut queue = VecDeque::from([target]);
 
     while let Some(position) = queue.pop_front() {
-        for (caller_position, _name, _ranges, _generated) in
+        for (caller_position, _name, _ranges, _origin) in
             deterministic_callers(graph, &config, position)?
         {
             let key = position_key(caller_position);
@@ -684,16 +684,18 @@ pub fn why_live_in(
     while let Some((position, path_so_far)) = queue.pop_front() {
         let callers = deterministic_callers(&graph, &config, position)?;
 
-        for (caller_position, caller_name, ranges, in_generated_code) in callers {
+        for (caller_position, caller_name, ranges, origin) in callers {
             let key = position_key(caller_position);
             if !visited.insert(key) {
                 continue;
             }
 
-            let kind = if in_generated_code
+            let kind = if origin == CallOrigin::Generated
                 || file_source_kind.get(&caller_position.file_id) == Some(&SourceKind::Generated)
             {
                 CallKind::Generated
+            } else if origin == CallOrigin::MacroRules {
+                CallKind::Macro
             } else if let Some(call_site) = ranges.first() {
                 classify_call_kind(&sema, db, call_site.file_id, call_site.range)
             } else {

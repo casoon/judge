@@ -27,6 +27,11 @@ found in the examined view", not proven dead. `--include-tests` counts `#[test]`
 as usage (off by default). Findings carry their evidence — root-set size, searched crates and the
 reason for the confidence — so you can judge it yourself.
 
+Also reports `unreachable-from-entry`: private and `pub(crate)` functions that no recognised entry
+point reaches. Calls through a renamed import (`use health::run as run_health`) and calls written
+inside a `macro_rules!` macro count. Test code is judged only with `--include-tests`, and a function
+that `#[cfg]` switches off with all features on is not judged.
+
 ### Feature combinations
 
 By default `dead-code` loads the workspace with all features on. If you ship several feature sets,
