@@ -882,23 +882,22 @@ pub fn evaluate(
 
     let manifest = workspace.root.join("Cargo.toml");
     let graph = build_crate_graph(Some(&manifest))?;
-    let cargo_toml = workspace.root.join("Cargo.toml");
 
     let mut findings = Vec::new();
     for rule in &config.boundaries {
-        findings.extend(evaluate_rule(rule, &graph, &cargo_toml));
+        findings.extend(evaluate_rule(rule, &graph, workspace));
     }
     if let Some(layers) = &config.layers {
         let preset_source = format!("preset:{}", layers.preset.label());
         for rule in &layer_rules {
-            for mut finding in evaluate_rule(rule, &graph, &cargo_toml) {
+            for mut finding in evaluate_rule(rule, &graph, workspace) {
                 finding.evidence = Some(serde_json::json!({ "source": preset_source }));
                 findings.push(finding);
             }
         }
     }
     for cycle in find_cycles(&graph) {
-        findings.push(cycle_finding(&cycle, &cargo_toml));
+        findings.push(cycle_finding(&cycle, workspace));
     }
     for rule in &config.module_boundaries {
         if let Some(krate) = workspace
@@ -959,7 +958,7 @@ fn reconstruct_path(parent: &HashMap<String, String>, start: &str, target: &str)
 /// Evaluates a single rule for every crate in its `from` list, producing one
 /// [`Finding`] per forbidden-edge violation (with a representative path) and
 /// at most one per `from` crate for a missing required dependency.
-fn evaluate_rule(rule: &BoundaryRule, graph: &CrateGraph, cargo_toml: &Path) -> Vec<Finding> {
+fn evaluate_rule(rule: &BoundaryRule, graph: &CrateGraph, workspace: &Workspace) -> Vec<Finding> {
     let mut findings = Vec::new();
 
     for from in &rule.from {
@@ -973,7 +972,7 @@ fn evaluate_rule(rule: &BoundaryRule, graph: &CrateGraph, cargo_toml: &Path) -> 
                 for forbidden in &rule.forbidden {
                     if neighbors.iter().any(|n| n == forbidden) {
                         let path = vec![from.clone(), forbidden.clone()];
-                        findings.push(violation_finding(rule, &path, cargo_toml));
+                        findings.push(violation_finding(rule, &path, workspace));
                     }
                 }
                 if !rule.required.is_empty()
@@ -982,7 +981,7 @@ fn evaluate_rule(rule: &BoundaryRule, graph: &CrateGraph, cargo_toml: &Path) -> 
                         .iter()
                         .any(|r| neighbors.iter().any(|n| n == r))
                 {
-                    findings.push(missing_required_finding(rule, from, cargo_toml));
+                    findings.push(missing_required_finding(rule, from, workspace));
                 }
             }
             Reach::Transitive => {
@@ -990,12 +989,12 @@ fn evaluate_rule(rule: &BoundaryRule, graph: &CrateGraph, cargo_toml: &Path) -> 
                 for forbidden in &rule.forbidden {
                     if reachable.contains(forbidden) {
                         let path = reconstruct_path(&parent, from, forbidden);
-                        findings.push(violation_finding(rule, &path, cargo_toml));
+                        findings.push(violation_finding(rule, &path, workspace));
                     }
                 }
                 if !rule.required.is_empty() && !rule.required.iter().any(|r| reachable.contains(r))
                 {
-                    findings.push(missing_required_finding(rule, from, cargo_toml));
+                    findings.push(missing_required_finding(rule, from, workspace));
                 }
             }
         }
@@ -1007,66 +1006,77 @@ fn evaluate_rule(rule: &BoundaryRule, graph: &CrateGraph, cargo_toml: &Path) -> 
 /// Builds a `boundary-violation` finding — the shape both [`violation_finding`]
 /// and [`missing_required_finding`] share: `id_suffix` and `item_path` are
 /// each caller's own distinct claim (a concrete offending path vs. a
-/// required target never reached), everything else about a crate-level
-/// boundary violation's shape (rule id, `Severity::Fail`, anchored at
-/// `cargo_toml`'s first line, `bounded_semantic`, no evidence payload) is
-/// identical.
-fn boundary_violation_finding(
-    rule_name: &str,
-    id_suffix: &str,
-    item_path: String,
-    cargo_toml: &Path,
-) -> Finding {
+/// required target never reached), and so is the location; everything else
+/// about a crate-level boundary violation's shape (rule id, `Severity::Fail`,
+/// `bounded_semantic`, no evidence payload) is identical.
+fn boundary_violation_finding(rule_name: &str, id_suffix: &str, location: Location) -> Finding {
     Finding::new(
         format!("{BOUNDARY_VIOLATION_RULE}:{rule_name}:{id_suffix}"),
         BOUNDARY_VIOLATION_RULE,
         Severity::Fail,
-        Location {
-            file: cargo_toml.to_path_buf(),
-            line: OneBasedLine::FIRST,
-            item_path,
-        },
+        location,
         EvidenceClass::BoundedSemantic,
         Origin::Code,
         None,
     )
 }
 
-fn violation_finding(rule: &BoundaryRule, path: &[String], cargo_toml: &Path) -> Finding {
+/// Where the first step of the crate path `path` is declared: the line of the
+/// first crate's manifest that depends on the second.
+fn first_step_location(path: &[String], item_path: String, workspace: &Workspace) -> Location {
+    let declaration = path.first().zip(path.get(1)).and_then(|(from, to)| {
+        let krate = workspace.crates.iter().find(|krate| krate.name == *from)?;
+        let manifest = &krate.manifest_path;
+        Some((
+            manifest.clone(),
+            crate::manifest::package_line(manifest, to),
+        ))
+    });
+    let (file, line) =
+        declaration.unwrap_or_else(|| (workspace.root.join("Cargo.toml"), OneBasedLine::FIRST));
+    Location {
+        file,
+        line,
+        item_path,
+    }
+}
+
+fn violation_finding(rule: &BoundaryRule, path: &[String], workspace: &Workspace) -> Finding {
     let path_str = path.join(" -> ");
+    let item_path = format!("{} [{}]: {path_str}", rule.name, rule.reach.label());
     boundary_violation_finding(
         &rule.name,
         &path_str,
-        format!("{} [{}]: {path_str}", rule.name, rule.reach.label()),
-        cargo_toml,
+        first_step_location(path, item_path, workspace),
     )
 }
 
-fn missing_required_finding(rule: &BoundaryRule, from: &str, cargo_toml: &Path) -> Finding {
+/// A missing dependency has no line of its own, so this points at the
+/// workspace manifest as a whole.
+fn missing_required_finding(rule: &BoundaryRule, from: &str, workspace: &Workspace) -> Finding {
     boundary_violation_finding(
         &rule.name,
         &format!("missing-required:{from}"),
-        format!(
-            "{} [{}]: {from} does not reach any of [{}]",
-            rule.name,
-            rule.reach.label(),
-            rule.required.join(", ")
-        ),
-        cargo_toml,
+        Location {
+            file: workspace.root.join("Cargo.toml"),
+            line: OneBasedLine::FIRST,
+            item_path: format!(
+                "{} [{}]: {from} does not reach any of [{}]",
+                rule.name,
+                rule.reach.label(),
+                rule.required.join(", ")
+            ),
+        },
     )
 }
 
-fn cycle_finding(cycle: &[String], cargo_toml: &Path) -> Finding {
+fn cycle_finding(cycle: &[String], workspace: &Workspace) -> Finding {
     let path_str = cycle.join(" -> ");
     Finding {
         id: format!("{DEPENDENCY_CYCLE_RULE}:{path_str}").into(),
         rule: DEPENDENCY_CYCLE_RULE.into(),
         severity: Severity::Warn,
-        location: Location {
-            file: cargo_toml.to_path_buf(),
-            line: OneBasedLine::FIRST,
-            item_path: path_str,
-        },
+        location: first_step_location(cycle, path_str, workspace),
         evidence_class: EvidenceClass::BoundedSemantic,
         origin: Origin::Code,
         evidence: None,
@@ -1532,7 +1542,9 @@ fn feature_graph_cycle_finding(
         Severity::Warn,
         Location {
             file: manifest_path.to_path_buf(),
-            line: OneBasedLine::FIRST,
+            line: cycle.first().map_or(OneBasedLine::FIRST, |feature| {
+                crate::manifest::feature_line(manifest_path, feature)
+            }),
             item_path: format!("{package_name}: {path_str}"),
         },
         EvidenceClass::DerivedFact,
@@ -1617,6 +1629,11 @@ mod tests {
         assert_eq!(finding.rule, BOUNDARY_VIOLATION_RULE);
         assert_eq!(finding.severity, Severity::Fail);
         assert!(finding.location.item_path.contains("ui -> core -> db"));
+        assert_eq!(finding.location.file, dir.join("ui").join("Cargo.toml"));
+        assert_eq!(
+            finding.location.line, 7,
+            "the line of ui's dependency on core"
+        );
     }
 
     #[test]
@@ -1878,6 +1895,9 @@ mod tests {
             .collect();
         assert_eq!(cycle_findings.len(), 1);
         assert_eq!(cycle_findings[0].severity, Severity::Warn);
+        let location = &cycle_findings[0].location;
+        assert_eq!(location.file, dir.join("a").join("Cargo.toml"));
+        assert_eq!(location.line, 7, "the line of a's dependency on b");
     }
 
     #[test]
@@ -2023,6 +2043,7 @@ mod tests {
         assert!(findings[0].is_gating());
         let cycle = findings[0].evidence.as_ref().unwrap()["cycle"].clone();
         assert_eq!(cycle, serde_json::json!(["a", "b", "a"]));
+        assert_eq!(findings[0].location.line, 7, "the line of feature a");
     }
 
     /// The registry's curated `example.before` for this rule (see

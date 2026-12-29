@@ -19,8 +19,9 @@ use std::path::{Path, PathBuf};
 use cargo_metadata::{Metadata, MetadataCommand, Package, PackageId};
 use semver::Version;
 
-use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Severity};
+use crate::finding::{EvidenceClass, Finding, Location, Origin, Severity};
 use crate::ingest::Workspace;
+use crate::manifest::WorkspaceManifests;
 
 /// Rule id for semver-incompatible duplicate copies of the same crate
 /// resolved into the dependency graph (see todo.md §3.B).
@@ -115,19 +116,17 @@ fn compat_bucket(version: &Version) -> (u64, u64, u64) {
     }
 }
 
-/// Every rule in this module reports its finding at the workspace manifest
-/// (line 1) with the affected crate/dependency name as `item_path` — the
-/// "location" of a graph-level dependency-hygiene concern is always
-/// `Cargo.toml`, never a source line. Shared by every `*_finding` site below
-/// rather than repeating the same three-field [`Location`] literal in each —
-/// mirrors `crate::rules::deps::dep_location`/`crate::rules::slopsquat::dep_location`'s
-/// identical precedent in the two sibling dependency-hygiene modules.
-fn manifest_location(manifest_path: &Path, item_path: impl Into<String>) -> Location {
-    Location {
-        file: manifest_path.to_path_buf(),
-        line: OneBasedLine::FIRST,
-        item_path: item_path.into(),
-    }
+/// The workspace's manifests, to report each finding of this module at the line
+/// that declares the dependency. One that no workspace crate declares itself is
+/// reported at the root manifest as a whole.
+fn workspace_manifests(metadata: &Metadata, workspace_root: &Path) -> WorkspaceManifests {
+    let members = metadata.workspace_packages();
+    WorkspaceManifests::read(
+        workspace_root,
+        members
+            .into_iter()
+            .map(|package| package.manifest_path.clone().into_std_path_buf()),
+    )
 }
 
 /// Resolves `id` to its package name via `metadata.packages`, falling back
@@ -210,7 +209,7 @@ fn direct_requirers(metadata: &Metadata, target: &PackageId) -> Vec<String> {
 /// derived — its direct requirers (see `path_kind` in the evidence).
 fn duplicate_crate_versions(metadata: &Metadata, workspace_root: &Path) -> Vec<Finding> {
     let paths = shortest_paths_from_workspace(metadata);
-    let manifest_path = workspace_root.join("Cargo.toml");
+    let manifests = workspace_manifests(metadata, workspace_root);
 
     let mut by_name: BTreeMap<&str, Vec<&Package>> = BTreeMap::new();
     for package in &metadata.packages {
@@ -257,7 +256,7 @@ fn duplicate_crate_versions(metadata: &Metadata, workspace_root: &Path) -> Vec<F
             format!("{DUPLICATE_CRATE_VERSIONS_RULE}:{name}"),
             DUPLICATE_CRATE_VERSIONS_RULE,
             Severity::Warn,
-            manifest_location(&manifest_path, name.to_string()),
+            manifests.location(name),
             EvidenceClass::DerivedFact,
             Origin::Code,
             Some(serde_json::json!({
@@ -310,7 +309,8 @@ fn workspace_declared_rust_version(manifest: &toml::Value) -> Option<Version> {
 /// manifest's own declared `rust-version`. Only evaluated when the workspace
 /// manifest declares one itself (see [`workspace_declared_rust_version`]) —
 /// otherwise there is no promise to drift against, and no finding is
-/// produced.
+/// produced. A dependency the workspace does not declare itself is reported at
+/// the line of that `rust-version`.
 fn msrv_drift(
     metadata: &Metadata,
     workspace_root: &Path,
@@ -332,6 +332,13 @@ fn msrv_drift(
         return Vec::new();
     };
 
+    let manifests = workspace_manifests(metadata, workspace_root);
+    let promise = Location {
+        line: crate::manifest::rust_version_line(&manifest_path),
+        file: manifest_path,
+        item_path: String::new(),
+    };
+
     let member_ids: HashSet<&PackageId> = metadata.workspace_members.iter().collect();
     let mut findings: Vec<Finding> = metadata
         .packages
@@ -344,7 +351,12 @@ fn msrv_drift(
                     format!("{MSRV_DRIFT_RULE}:{}:{}", package.name, package.version),
                     MSRV_DRIFT_RULE,
                     Severity::Warn,
-                    manifest_location(&manifest_path, package.name.clone()),
+                    manifests
+                        .declaration(&package.name)
+                        .unwrap_or_else(|| Location {
+                            item_path: package.name.clone(),
+                            ..promise.clone()
+                        }),
                     EvidenceClass::DerivedFact,
                     Origin::Code,
                     Some(serde_json::json!({
@@ -371,7 +383,7 @@ fn msrv_drift(
 /// every member using it resolves to the identical requirement string and
 /// never produces a finding here.
 fn workspace_dep_drift(metadata: &Metadata, workspace_root: &Path) -> Vec<Finding> {
-    let manifest_path = workspace_root.join("Cargo.toml");
+    let manifests = workspace_manifests(metadata, workspace_root);
     let member_ids: HashSet<&PackageId> = metadata.workspace_members.iter().collect();
 
     let mut by_dep: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
@@ -411,7 +423,7 @@ fn workspace_dep_drift(metadata: &Metadata, workspace_root: &Path) -> Vec<Findin
             format!("{WORKSPACE_DEP_DRIFT_RULE}:{dep_name}"),
             WORKSPACE_DEP_DRIFT_RULE,
             Severity::Info,
-            manifest_location(&manifest_path, dep_name.clone()),
+            manifests.location(&dep_name),
             EvidenceClass::DerivedFact,
             Origin::Code,
             Some(serde_json::json!({
@@ -581,6 +593,17 @@ edition = "2021"
         }
     }
 
+    /// The manifest (relative to `dir`) and the key of the line `finding` is
+    /// reported at.
+    fn declared_at(finding: &Finding, dir: &Path) -> (&'static str, &'static str) {
+        let file = &finding.location.file;
+        let text = std::fs::read_to_string(file).unwrap();
+        let line = text.lines().nth(finding.location.line.get() - 1).unwrap();
+        let key = line.split(['=', ' ', '.']).next().unwrap().to_string();
+        let file = file.strip_prefix(dir).unwrap().display().to_string();
+        (file.leak(), key.leak())
+    }
+
     #[test]
     fn two_semver_incompatible_copies_are_flagged() {
         let dir = TempDir::new("dep-graph-dupe-incompatible");
@@ -610,6 +633,7 @@ edition = "2021"
             .as_array()
             .unwrap();
         assert_eq!(versions.len(), 2);
+        assert_eq!(declared_at(finding, &dir), ("a/Cargo.toml", "dupdep"));
     }
 
     #[test]
@@ -669,6 +693,25 @@ edition = "2021"
             finding.evidence.as_ref().unwrap()["dependency_msrv"],
             "1.80.0"
         );
+        assert_eq!(declared_at(finding, &dir), ("a/Cargo.toml", "highdep"));
+
+        // Without a declaration of its own in the workspace, the dependency
+        // breaks the promise as such.
+        let middle = TempDir::new("dep-graph-msrv-drift-positive-middle");
+        write_member(&middle, "middle", &path_dep("highdep", &vendor));
+        write_member(
+            &dir,
+            "a",
+            &format!("middle = {{ path = {:?} }}", middle.join("middle")),
+        );
+        let report = analyze_workspace(&workspace);
+        let finding = report
+            .findings
+            .iter()
+            .find(|f| f.rule == MSRV_DRIFT_RULE)
+            .expect("expected an msrv-drift finding");
+        assert_eq!(finding.location.item_path, "highdep");
+        assert_eq!(declared_at(finding, &dir), ("Cargo.toml", "rust-version"));
     }
 
     #[test]
@@ -740,6 +783,8 @@ edition = "2021"
             .as_array()
             .unwrap();
         assert_eq!(requirements.len(), 2);
+        let declared = declared_at(&findings[0], &dir);
+        assert_eq!(declared, ("a/Cargo.toml", "shared"));
     }
 
     #[test]

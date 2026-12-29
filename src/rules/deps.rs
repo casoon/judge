@@ -855,19 +855,15 @@ fn manifest_explicitly_enables_default_features(manifest: &toml::Value, dep_name
         })
 }
 
-/// Every finding in this module is reported at the crate's manifest (line 1)
-/// with the affected item name (a dependency name, or — for `unused-feature`
-/// — this crate's own feature name) as `item_path`: the "location" of a
-/// dependency-hygiene concern is `Cargo.toml`, not a source file. Shared by
-/// every `*_finding` renderer below rather than repeating the same
-/// three-field [`Location`] literal in each — also reused by
-/// `crate::rules::slopsquat`'s own `*_finding` renderers, which report the same
-/// convention.
-pub(crate) fn dep_location(krate: &CrateInfo, item_path: impl Into<String>) -> Location {
+/// The line of the crate's manifest that declares `dep`, with the dependency
+/// name as `item_path`: the "location" of a dependency-hygiene concern is
+/// `Cargo.toml`, not a source file. Shared by the `*_finding` renderers below
+/// and by `crate::rules::slopsquat`'s.
+pub(crate) fn dep_location(krate: &CrateInfo, dep: &crate::ingest::DeclaredDependency) -> Location {
     Location {
         file: krate.manifest_path.clone(),
-        line: OneBasedLine::FIRST,
-        item_path: item_path.into(),
+        line: crate::manifest::dependency_line(&krate.manifest_path, dep),
+        item_path: dep.name.clone(),
     }
 }
 
@@ -886,7 +882,7 @@ fn misplaced_finding(krate: &CrateInfo, dep: &crate::ingest::DeclaredDependency)
         ),
         MISPLACED_DEPENDENCY_KIND_RULE,
         Severity::Warn,
-        dep_location(krate, dep.name.clone()),
+        dep_location(krate, dep),
         EvidenceClass::Heuristic,
         Origin::Code,
         None,
@@ -909,7 +905,7 @@ fn unused_dev_dependency_finding(
         format!("{UNUSED_DEV_DEPENDENCY_RULE}:{}:{}", krate.name, dep.name),
         UNUSED_DEV_DEPENDENCY_RULE,
         Severity::Warn,
-        dep_location(krate, dep.name.clone()),
+        dep_location(krate, dep),
         EvidenceClass::BoundedSemantic,
         Origin::Code,
         Some(serde_json::json!({
@@ -927,7 +923,7 @@ fn unused_dev_dependency_finding(
 /// is turned on for a dependency nothing in the examined view references at
 /// all. Its evidence class is `derived_fact`: both halves of the claim (the
 /// feature is declared; no usage was found) are read directly from the
-/// declared inputs. Same `location` convention as [`misplaced_finding`].
+/// declared inputs. Reported at the line that turns the feature on.
 fn unused_feature_flag_findings(
     krate: &CrateInfo,
     dep: &crate::ingest::DeclaredDependency,
@@ -942,7 +938,15 @@ fn unused_feature_flag_findings(
                 ),
                 UNUSED_FEATURE_FLAG_RULE,
                 Severity::Warn,
-                dep_location(krate, dep.name.clone()),
+                Location {
+                    file: krate.manifest_path.clone(),
+                    line: crate::manifest::dependency_feature_line(
+                        &krate.manifest_path,
+                        dep,
+                        feature,
+                    ),
+                    item_path: dep.name.clone(),
+                },
                 EvidenceClass::DerivedFact,
                 Origin::Code,
                 Some(serde_json::json!({
@@ -970,7 +974,7 @@ fn default_features_unused_finding(
         format!("{DEFAULT_FEATURES_UNUSED_RULE}:{}:{}", krate.name, dep.name),
         DEFAULT_FEATURES_UNUSED_RULE,
         Severity::Warn,
-        dep_location(krate, dep.name.clone()),
+        dep_location(krate, dep),
         EvidenceClass::DerivedFact,
         Origin::Code,
         Some(serde_json::json!({
@@ -1049,7 +1053,11 @@ fn unused_feature_finding(krate: &CrateInfo, feature_name: &str) -> Finding {
         format!("{UNUSED_FEATURE_RULE}:{}:{feature_name}", krate.name),
         UNUSED_FEATURE_RULE,
         Severity::Warn,
-        dep_location(krate, feature_name.to_string()),
+        Location {
+            file: krate.manifest_path.clone(),
+            line: crate::manifest::feature_line(&krate.manifest_path, feature_name),
+            item_path: feature_name.to_string(),
+        },
         EvidenceClass::DerivedFact,
         Origin::Code,
         Some(serde_json::json!({
@@ -1145,7 +1153,7 @@ fn heavy_dependency_finding(
         format!("{HEAVY_DEPENDENCY_RULE}:{}:{}", krate.name, dep.name),
         HEAVY_DEPENDENCY_RULE,
         Severity::Info,
-        dep_location(krate, dep.name.clone()),
+        dep_location(krate, dep),
         EvidenceClass::Heuristic,
         Origin::Code,
         Some(serde_json::json!({
@@ -1165,7 +1173,7 @@ fn dep_without_repo_finding(krate: &CrateInfo, dep: &crate::ingest::DeclaredDepe
         format!("{DEP_WITHOUT_REPO_RULE}:{}:{}", krate.name, dep.name),
         DEP_WITHOUT_REPO_RULE,
         Severity::Info,
-        dep_location(krate, dep.name.clone()),
+        dep_location(krate, dep),
         EvidenceClass::DerivedFact,
         Origin::Code,
         Some(serde_json::json!({
@@ -1537,7 +1545,7 @@ fn unused_dependency_finding(
         format!("{UNUSED_DEPENDENCY_RULE}:{}:{}", krate.name, dep.name),
         UNUSED_DEPENDENCY_RULE,
         Severity::Warn,
-        dep_location(krate, dep.name.clone()),
+        dep_location(krate, dep),
         EvidenceClass::BoundedSemantic,
         Origin::Code,
         Some(serde_json::json!({
@@ -2959,6 +2967,38 @@ warning: `fixture` (manifest) generated 2 warnings
         assert_eq!(hits[0].severity, Severity::Warn);
         assert_eq!(hits[0].evidence_class, EvidenceClass::DerivedFact);
         assert!(hits[0].is_gating());
+    }
+
+    /// Two findings of one rule in one manifest have their own lines, so a
+    /// `judge-ignore` comment drops only the one it stands at.
+    #[test]
+    fn a_judge_ignore_comment_drops_one_manifest_finding() {
+        let dir = TempDir::new("deps-manifest-judge-ignore");
+        let marker = crate::suppression::MARKER;
+        let manifest = write_crate_with_features(
+            &dir,
+            &format!(
+                "[features]\nplanned = [] # {marker} {UNUSED_FEATURE_RULE} — lands next\nfancy = []\n"
+            ),
+            &[],
+        );
+
+        let workspace = crate::ingest::load(Some(&manifest)).unwrap();
+        let findings: Vec<Finding> = analyze_workspace(&workspace)
+            .findings
+            .into_iter()
+            .filter(|f| f.rule == UNUSED_FEATURE_RULE)
+            .collect();
+        assert_eq!(findings.len(), 2);
+
+        let (kept, suppressed) =
+            crate::suppression::apply_inline_suppressions(findings, &workspace.root).unwrap();
+        assert_eq!(suppressed, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].location.item_path, "fancy");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let line = text.lines().nth(kept[0].location.line.get() - 1);
+        assert_eq!(line, Some("fancy = []"));
     }
 
     #[test]

@@ -41,7 +41,9 @@
 #[cfg(feature = "network")]
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "network")]
+use std::path::Path;
+use std::path::PathBuf;
 #[cfg(feature = "network")]
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -52,8 +54,9 @@ use semver::{Version, VersionReq};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Severity};
+use crate::finding::{EvidenceClass, Finding, Location, Origin, Severity};
 use crate::ingest::{CrateInfo, DeclaredDependency, Workspace};
+use crate::manifest::WorkspaceManifests;
 
 pub const NAME_COLLISION_RISK_RULE: &str = "name-collision-risk";
 /// Bump when the rule's logic changes (see todo.md §5 "Regelversions-Schutz").
@@ -188,7 +191,7 @@ fn name_collision_finding(
         format!("{NAME_COLLISION_RISK_RULE}:{}:{}", krate.name, dep.name),
         NAME_COLLISION_RISK_RULE,
         Severity::Warn,
-        crate::rules::deps::dep_location(krate, dep.name.clone()),
+        crate::rules::deps::dep_location(krate, dep),
         EvidenceClass::Heuristic,
         Origin::Code,
         Some(serde_json::json!({
@@ -928,7 +931,7 @@ fn phantom_crate_finding(krate: &CrateInfo, dep: &DeclaredDependency) -> Finding
         format!("{PHANTOM_CRATE_RULE}:{}:{}", krate.name, dep.name),
         PHANTOM_CRATE_RULE,
         Severity::Fail,
-        crate::rules::deps::dep_location(krate, dep.name.clone()),
+        crate::rules::deps::dep_location(krate, dep),
         EvidenceClass::ExternalMeasurement,
         Origin::Code,
         Some(serde_json::json!({
@@ -962,7 +965,7 @@ fn phantom_version_finding(
         format!("{PHANTOM_VERSION_RULE}:{}:{}", krate.name, dep.name),
         PHANTOM_VERSION_RULE,
         Severity::Fail,
-        crate::rules::deps::dep_location(krate, dep.name.clone()),
+        crate::rules::deps::dep_location(krate, dep),
         EvidenceClass::ExternalMeasurement,
         Origin::Code,
         Some(serde_json::json!({
@@ -1079,7 +1082,7 @@ fn fresh_low_reputation_finding(
         ),
         FRESH_LOW_REPUTATION_DEP_RULE,
         Severity::Warn,
-        crate::rules::deps::dep_location(krate, dep.name.clone()),
+        crate::rules::deps::dep_location(krate, dep),
         EvidenceClass::ExternalMeasurement,
         Origin::Code,
         Some(serde_json::json!({
@@ -1160,7 +1163,8 @@ pub fn analyze_yanked_dependencies(
         }
     };
 
-    check_yanked_packages(&metadata, &manifest_path, index)
+    let manifests = WorkspaceManifests::of(workspace);
+    check_yanked_packages(&metadata, &manifests, index)
 }
 
 /// Looks up every package of `metadata` that was resolved from crates.io.
@@ -1168,7 +1172,7 @@ pub fn analyze_yanked_dependencies(
 /// crates.io version to check, and their names are never sent there.
 fn check_yanked_packages(
     metadata: &cargo_metadata::Metadata,
-    manifest_path: &Path,
+    manifests: &WorkspaceManifests,
     index: &dyn CratesIoIndex,
 ) -> SlopsquatNetworkReport {
     let mut report = SlopsquatNetworkReport::default();
@@ -1189,8 +1193,7 @@ fn check_yanked_packages(
                     .any(|v| v.vers == resolved_version && v.yanked);
                 if is_yanked {
                     report.findings.push(yanked_dependency_finding(
-                        manifest_path,
-                        &package.name,
+                        manifests.location(&package.name),
                         &resolved_version,
                     ));
                 }
@@ -1220,20 +1223,15 @@ fn check_yanked_packages(
 /// `external_measurement` (see [`crate::finding::evidence_class_for_rule`]):
 /// a yank is a fact about a concrete crates.io snapshot, not a timeless one —
 /// a publisher can (rarely) un-yank a version later.
-fn yanked_dependency_finding(
-    manifest_path: &Path,
-    crate_name: &str,
-    resolved_version: &str,
-) -> Finding {
+fn yanked_dependency_finding(location: Location, resolved_version: &str) -> Finding {
     Finding::new(
-        format!("{YANKED_DEPENDENCY_RULE}:{crate_name}:{resolved_version}"),
+        format!(
+            "{YANKED_DEPENDENCY_RULE}:{}:{resolved_version}",
+            location.item_path
+        ),
         YANKED_DEPENDENCY_RULE,
         Severity::Warn,
-        Location {
-            file: manifest_path.to_path_buf(),
-            line: OneBasedLine::FIRST,
-            item_path: crate_name.to_string(),
-        },
+        location,
         EvidenceClass::ExternalMeasurement,
         Origin::Code,
         Some(serde_json::json!({
@@ -1288,7 +1286,7 @@ fn single_maintainer_finding(
         format!("{DEP_SINGLE_MAINTAINER_RULE}:{}:{}", krate.name, dep.name),
         DEP_SINGLE_MAINTAINER_RULE,
         Severity::Warn,
-        crate::rules::deps::dep_location(krate, dep.name.clone()),
+        crate::rules::deps::dep_location(krate, dep),
         EvidenceClass::ExternalMeasurement,
         Origin::Code,
         Some(serde_json::json!({
@@ -1871,7 +1869,7 @@ edition = "2021"
             }
         }
         let metadata = serde_json::from_value(value).unwrap();
-        check_yanked_packages(&metadata, &manifest_path, index)
+        check_yanked_packages(&metadata, &WorkspaceManifests::of(workspace), index)
     }
 
     #[test]

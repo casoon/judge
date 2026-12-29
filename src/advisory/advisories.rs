@@ -62,8 +62,9 @@ use std::path::{Path, PathBuf};
 
 use cargo_metadata::{DependencyKind, Metadata, MetadataCommand, NodeDep, PackageId};
 
-use crate::finding::{EvidenceClass, Finding, Location, OneBasedLine, Origin, Severity};
+use crate::finding::{EvidenceClass, Finding, Origin, Severity};
 use crate::ingest::Workspace;
+use crate::manifest::WorkspaceManifests;
 
 /// Rule id for a RUSTSEC advisory imported from `cargo audit --json`,
 /// cross-referenced with dependency-graph reachability (see module doc).
@@ -292,6 +293,7 @@ pub fn analyze_vulnerabilities(
         return report;
     }
     let manifest_path = workspace.root.join("Cargo.toml");
+    let manifests = WorkspaceManifests::of(workspace);
 
     let metadata = match MetadataCommand::new().manifest_path(&manifest_path).exec() {
         Ok(metadata) => metadata,
@@ -301,7 +303,7 @@ pub fn analyze_vulnerabilities(
                 .push(format!("failed to resolve dependency graph: {err}"));
             for vuln in vulnerabilities {
                 report.findings.push(known_vulnerability_finding(
-                    &manifest_path,
+                    &manifests,
                     vuln,
                     Reachability::Unknown,
                 ));
@@ -330,11 +332,9 @@ pub fn analyze_vulnerabilities(
                     Reachability::DevOnly
                 }
             });
-        report.findings.push(known_vulnerability_finding(
-            &manifest_path,
-            vuln,
-            reachability,
-        ));
+        report
+            .findings
+            .push(known_vulnerability_finding(&manifests, vuln, reachability));
     }
 
     report
@@ -353,7 +353,7 @@ pub fn analyze_vulnerabilities(
 /// classification is `Warn` — real information either way, but not asserted
 /// with `Fail`-level confidence that it affects what ships.
 fn known_vulnerability_finding(
-    manifest_path: &Path,
+    manifests: &WorkspaceManifests,
     vuln: &AuditVulnerability,
     reachability: Reachability,
 ) -> Finding {
@@ -368,11 +368,7 @@ fn known_vulnerability_finding(
         ),
         KNOWN_VULNERABILITY_RULE,
         severity,
-        Location {
-            file: manifest_path.to_path_buf(),
-            line: OneBasedLine::FIRST,
-            item_path: vuln.package_name.clone(),
-        },
+        manifests.location(&vuln.package_name),
         EvidenceClass::ExternalMeasurement,
         Origin::Code,
         Some(serde_json::json!({
