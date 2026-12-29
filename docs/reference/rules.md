@@ -89,9 +89,12 @@ value.unwrap()
   never fired. The combined report shows the number as `inline suppressions: N`, JSON as
   `suppressed_inline`. `errors`, `tests`, `unsafe`, `slop` and `coverage` do not show it.
 
-Most findings about a `Cargo.toml` are reported at line 1 of the file. A
-`# judge-ignore: <rule-id> — <reason>` at the end of that line works, but it drops all findings of the
-rule reported there. For duplicated code there is a separate comment, see
+In a `Cargo.toml`, write `# judge-ignore: <rule-id> — <reason>` at the end of the reported line, the one
+that declares the dependency or feature. A comment on the line before does not count there. A finding
+without such a line is reported at line 1, where a comment drops all findings of the rule: a package
+that only comes in through other packages (`duplicate-crate-versions`, `yanked-dependency`,
+`known-vulnerability`), a missing required dependency (`crate-boundary-violation`) and the
+`crate-coupling` and `module-coupling` metrics. For duplicated code there is a separate comment, see
 [Duplicate code](../../guides/duplicate-code/#intentional-duplicates).
 
 ## All rules
