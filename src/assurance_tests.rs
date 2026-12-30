@@ -319,3 +319,40 @@ fn an_unknown_check_or_key_in_the_assurance_table_is_an_error() {
     );
     assert!(toml::from_str::<AssuranceConfig>("proofs = []").is_err());
 }
+
+/// From a font subsetter: the table was shorter than its header claimed, and
+/// the `f32` parameter had kept the function off the list.
+#[test]
+fn a_float_parameter_does_not_hide_a_function_that_reads_a_slice() {
+    assert_eq!(
+        technique(
+            "pub fn f(raw: &[u8], n: u16, upem: f32) -> f32 { f32::from(raw[usize::from(n) * 4]) / upem }"
+        ),
+        Some(Technique::PropertyTest)
+    );
+}
+
+#[test]
+fn conversion_bounds_on_bytes_and_text_count_as_input() {
+    for bound in ["AsRef<[u8]>", "Into<std::sync::Arc<[u8]>>", "AsRef<str>"] {
+        assert_eq!(
+            technique(&format!(
+                "pub fn load(data: impl {bound}) -> Option<usize> {{ size(data).checked_sub(1).map(|n| n * 2) }}"
+            )),
+            Some(Technique::Fuzzing),
+            "{bound}"
+        );
+    }
+}
+
+#[test]
+fn a_costly_proof_is_offered_with_a_warning() {
+    let report = library(
+        "assurance-costly-harness",
+        "pub fn parts(raw: &[u8]) -> Vec<u8> { let mut out = Vec::new(); out.push(raw[0]); out }\n",
+    );
+
+    let harness = kani_harness(&report, "parts").unwrap();
+    assert!(harness.starts_with("// Kani may run out of memory"));
+    syn::parse_file(&harness).expect("the harness must parse");
+}

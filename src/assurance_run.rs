@@ -29,6 +29,9 @@ const MODEL_CHECKING: &str = "model-checking";
 const FUZZING: &str = "fuzzing";
 const MUTATION_TESTING: &str = "mutation-testing";
 
+/// Keeps `mutants.out` next to judge's own artifacts, not in the root.
+const MUTANTS_DIR: &str = ".judge";
+
 /// The checks a tool can be started for, cheapest first.
 pub const RUNNABLE_CHECKS: [&str; 4] =
     [DEPENDENCY_POLICY, MODEL_CHECKING, FUZZING, MUTATION_TESTING];
@@ -242,7 +245,7 @@ fn model_checking(
     report: &AssuranceReport,
     installed: &Installed,
 ) -> Result<Vec<Invocation>, String> {
-    if report.kani_harnesses == 0 {
+    if report.crates_with_harnesses.is_empty() {
         return Err("no kani harness; cargo judge assurance --harness ITEM prints one".to_string());
     }
     if !installed.cargo_kani {
@@ -251,7 +254,10 @@ fn model_checking(
     if !installed.kani_set_up {
         return Err("kani is not set up; cargo kani setup downloads its verifier".to_string());
     }
-    let mut args = vec!["kani", "--workspace", "--output-format", "terse"];
+    let mut args = vec!["kani", "--output-format", "terse"];
+    for name in &report.crates_with_harnesses {
+        args.extend(["-p", name]);
+    }
     if report.kani_contracts > 0 {
         args.extend(["-Z", "function-contracts"]);
     }
@@ -306,7 +312,7 @@ fn mutation_testing(
     if !installed.cargo_mutants {
         return Err(not_installed("cargo-mutants"));
     }
-    let mut args = vec!["mutants", "--workspace"];
+    let mut args = vec!["mutants", "--workspace", "--output", MUTANTS_DIR];
     for file in &files {
         args.extend(["--file", file]);
     }
@@ -484,7 +490,17 @@ fn interpret(tool: Tool, code: Option<i32>, output: &str) -> (RunStatus, String)
                 .filter(|line| line.starts_with("Solution:"))
                 .count();
             match (success, found) {
-                (true, _) => Some((true, "no known vulnerability".to_string())),
+                (true, _) => {
+                    let warnings = output
+                        .lines()
+                        .filter(|line| line.starts_with("Warning:"))
+                        .count();
+                    let detail = match warnings {
+                        0 => "no known vulnerability".to_string(),
+                        _ => format!("no known vulnerability; {warnings} warnings, see above"),
+                    };
+                    Some((true, detail))
+                }
                 (false, 0) => None,
                 (false, found) => Some((false, format!("{found} known vulnerabilities"))),
             }
@@ -492,18 +508,37 @@ fn interpret(tool: Tool, code: Option<i32>, output: &str) -> (RunStatus, String)
         Tool::Kani => line(&|line| line.contains("successfully verified harnesses"))
             .filter(|summary| success || !summary.contains(" 0 failures"))
             .map(|summary| {
-                let summary = summary.trim_start_matches("Complete - ");
-                (success, summary.trim_end_matches('.').to_string())
+                let summary = summary
+                    .trim_start_matches("Complete - ")
+                    .trim_end_matches('.');
+                let failed: Vec<&str> = output
+                    .lines()
+                    .filter_map(|line| line.trim().strip_prefix("Verification failed for - "))
+                    .collect();
+                let detail = if failed.is_empty() {
+                    summary.to_string()
+                } else {
+                    format!("{summary}; failed: {}", failed.join(", "))
+                };
+                (success, detail)
             }),
         Tool::Fuzz if success => Some((true, "no crash found in the given time".to_string())),
         Tool::Fuzz => output
             .split_once("Failing input:")
             .and_then(|(_, rest)| rest.lines().map(str::trim).find(|line| !line.is_empty()))
             .map(|input| (false, format!("crashes on {input}"))),
-        // 2: missed mutants, 3: timeouts only. A mutant that hangs the tests
-        // did not go unnoticed.
+        // The summary decides, not the exit code: one timeout turns 2 (missed
+        // mutants) into 3. A mutant that hangs the tests did not go unnoticed.
         Tool::Mutants if matches!(code, Some(0 | 2 | 3)) => {
-            line(&|line| line.contains(" tested in ")).map(|summary| (code != Some(2), summary))
+            line(&|line| line.contains(" tested in ")).map(|summary| {
+                let missed = summary.contains(" missed");
+                let detail = if missed {
+                    format!("{summary}; see {MUTANTS_DIR}/mutants.out/missed.txt")
+                } else {
+                    summary
+                };
+                (!missed, detail)
+            })
         }
         Tool::Mutants => None,
     };

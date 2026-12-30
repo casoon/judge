@@ -47,7 +47,7 @@ call. The types decide which technique fits:
 | integers, `bool`, `char`, fixed arrays | Kani, for every possible value |
 | integer slices | Kani, up to a fixed length |
 | text or bytes, returning `Result` or `Option` | fuzzing |
-| other text, or a body that builds a `String`, `Vec` or map | property test |
+| other text, a body that builds a `String`, `Vec` or map, or a slice together with floating point | property test |
 | the function deletes files | mutation testing of its file |
 
 Functions that already appear in a harness, property test or fuzz target move to the end of the
@@ -61,8 +61,9 @@ cargo judge assurance --harness civil_date_from_days
 
 prints a module to paste into the source file. As generated, it asks whether any input makes the
 function panic, overflow or read out of bounds. Expect it to fail at first: `kani::any()` also
-tries inputs no caller passes. Replace it with `kani::any_where(..)` for the valid range, and add
-what the result has to satisfy.
+tries inputs no caller passes, such as an offset beyond the slice. Replace it with
+`kani::any_where(..)` for the valid range, and add what the result has to satisfy. For a function
+that builds heap data the harness carries a warning, because Kani may run out of memory.
 
 judge uses this itself: a harness in `src/main.rs` proves that the calendar dates in report headers
 are well-formed for every day until the end of 9999.
@@ -79,7 +80,7 @@ cargo judge assurance run --only mutation-testing --mutants-file src/parser.rs
 | Check | Command | Runs when |
 | --- | --- | --- |
 | `dependency-policy` | `cargo deny check`, without `deny.toml` `cargo audit` | the tool is installed |
-| `model-checking` | `cargo kani --workspace` | there is a harness and `cargo kani setup` was run |
+| `model-checking` | `cargo kani` for the crates with a harness | there is a harness and `cargo kani setup` was run |
 | `fuzzing` | `cargo fuzz run` per target, `--fuzz-seconds` each (default 60) | there is a fuzz target and a nightly toolchain |
 | `mutation-testing` | `cargo mutants` for files with functions that delete files, or the `--mutants-file` globs | cargo-mutants is installed |
 
@@ -88,7 +89,8 @@ Property tests are part of `cargo test` and are not run again here.
 This is the only place where judge starts these tools, and only when you call it. It installs
 nothing: what is missing is skipped with the reason. Unlike the rest of judge it builds and runs
 workspace code, the tools may use the network (advisory databases, dependencies), and they write
-where they usually do, such as `target/`, `fuzz/` and `mutants.out/`. Mutation testing and fuzzing
+where they usually do, such as `target/` and `fuzz/`; mutation results go to
+`.judge/mutants.out/`. Mutation testing and fuzzing
 can take long; Ctrl-C stops them.
 
 The tools' own output goes to stderr, the summary to stdout or, with `--format json`, to
@@ -100,7 +102,7 @@ The tools' own output goes to stderr, the summary to stdout or, with `--format j
   `--only` or required in `judge.toml` that could not run.
 
 To read mutation results into judge's findings, use
-`cargo judge coverage --mutants-json mutants.out/outcomes.json`.
+`cargo judge coverage --mutants-json .judge/mutants.out/outcomes.json`.
 
 ## Require a proof or test
 
@@ -126,7 +128,7 @@ harnesses and to `judge.toml` yourself.
 ## Limits
 
 judge sees syntax, not types. Methods with a `self` receiver, generic functions and parameters of
-your own types are counted, not listed. Functions that use floating point are counted separately,
-because verifiers over-approximate much of that arithmetic. A candidate is a place to look, not a
+your own types are counted, not listed. Functions that only calculate with floating point are
+counted separately, because verifiers over-approximate much of that arithmetic. A candidate is a place to look, not a
 defect. A Kani proof holds for the inputs and lengths in its harness, and only for the property
 stated there.

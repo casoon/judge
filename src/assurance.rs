@@ -188,7 +188,7 @@ pub struct AssuranceReport {
     pub analysis_errors: Vec<String>,
     /// For [`crate::assurance_run`], which decides from these what to start.
     #[serde(skip)]
-    pub(crate) kani_harnesses: usize,
+    pub(crate) crates_with_harnesses: BTreeSet<String>,
     #[serde(skip)]
     pub(crate) kani_contracts: usize,
     /// Directory of the fuzzed package and the target's name.
@@ -250,6 +250,7 @@ struct Scan {
     candidates: Vec<Candidate>,
     not_listed: NotListed,
     kani_harnesses: usize,
+    crates_with_harnesses: BTreeSet<String>,
     /// Functions with a `kani::requires`/`ensures` clause: name → location.
     kani_contracts: BTreeMap<String, String>,
     kani_checked_contracts: BTreeSet<String>,
@@ -308,7 +309,7 @@ pub fn analyze(workspace: &Workspace) -> AssuranceReport {
         not_listed: scan.not_listed,
         analysis_errors: scan.errors,
         named_in,
-        kani_harnesses: scan.kani_harnesses,
+        crates_with_harnesses: scan.crates_with_harnesses,
         kani_contracts: scan.kani_contracts.len(),
         fuzz_targets: fuzz_dirs.iter().flat_map(|dir| fuzz_targets(dir)).collect(),
     }
@@ -332,6 +333,7 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
         .map(|entry| entry.path.as_path())
         .collect();
     let mut forbidding_roots = 0;
+    let harnesses_before = scan.kani_harnesses;
     let test_files = crate::rules::api_surface::cfg_test_files(krate);
     for file in &krate.source_files {
         let shown = file
@@ -369,6 +371,9 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
                 scan_function(&site, &shown, scan);
             }
         });
+    }
+    if scan.kani_harnesses > harnesses_before {
+        scan.crates_with_harnesses.insert(krate.name.clone());
     }
     if !roots.is_empty() && forbidding_roots == roots.len() {
         scan.crates_forbidding_unsafe.insert(krate.name.clone());
@@ -493,10 +498,6 @@ fn scan_function(site: &FunctionSite<'_>, file: &Path, scan: &mut Scan) {
         return;
     }
     let inputs: Vec<(String, Input)> = site.sig.inputs.iter().map(parameter).collect();
-    if body.uses_floats || inputs.iter().any(|(_, input)| *input == Input::Float) {
-        scan.not_listed.floating_point += 1;
-        return;
-    }
     let is_generic = site.sig.generics.type_params().next().is_some()
         || site.sig.generics.const_params().next().is_some();
     if is_generic || inputs.iter().any(|(_, input)| *input == Input::Other) {
@@ -512,9 +513,16 @@ fn scan_function(site: &FunctionSite<'_>, file: &Path, scan: &mut Scan) {
     let reads_bytes = inputs
         .iter()
         .any(|(_, input)| matches!(input, Input::IntegerSlice { element, .. } if element == "u8"));
+    // Floating point rules out a proof, not a search for failing inputs: a
+    // function that also reads text or a slice stays in the list.
+    let uses_floats = body.uses_floats || inputs.iter().any(|(_, input)| *input == Input::Float);
+    if uses_floats && !has_text && !has_slice {
+        scan.not_listed.floating_point += 1;
+        return;
+    }
     let technique = if (has_text || reads_bytes) && returns_result_or_option(&site.sig.output) {
         Technique::Fuzzing
-    } else if has_text || body.allocates {
+    } else if has_text || body.allocates || uses_floats {
         Technique::PropertyTest
     } else if has_slice {
         Technique::KaniBounded
@@ -571,8 +579,21 @@ fn classify(ty: &syn::Type) -> Input {
             other => other,
         },
         syn::Type::Path(path) => classify_path(ty, path),
+        // `impl AsRef<[u8]>`, `impl Into<Arc<[u8]>>`, `impl AsRef<str>`
+        syn::Type::ImplTrait(bounds) if reads_text_or_bytes(bounds) => Input::Text { owned: false },
         _ => Input::Other,
     }
+}
+
+fn reads_text_or_bytes(bounds: &syn::TypeImplTrait) -> bool {
+    let bounds = bounds.to_token_stream();
+    let converts = ["AsRef", "Into"]
+        .iter()
+        .any(|name| contains_ident(bounds.clone(), name));
+    converts
+        && ["u8", "str", "String"]
+            .iter()
+            .any(|name| contains_ident(bounds.clone(), name))
 }
 
 fn classify_path(ty: &syn::Type, path: &syn::TypePath) -> Input {
@@ -1257,16 +1278,28 @@ pub fn kani_harness(report: &AssuranceReport, item: &str) -> Result<String, Stri
             return Err(format!("`{item}` is ambiguous: {}", places.join(", ")));
         }
     };
-    if !matches!(
-        candidate.technique,
-        Technique::Kani | Technique::KaniBounded
-    ) {
+    let provable = candidate
+        .inputs
+        .iter()
+        .all(|(_, input)| matches!(input, Input::Scalar(_) | Input::IntegerSlice { .. }));
+    if !provable {
         return Err(format!(
-            "`{}` reads text or builds heap data, which is costly for Kani; the fitting technique is {}",
+            "`{}` takes text or floating point, which Kani does not cover well; the fitting technique is {}",
             candidate.item,
             candidate.technique.label()
         ));
     }
+    let costly = if matches!(
+        candidate.technique,
+        Technique::Kani | Technique::KaniBounded
+    ) {
+        String::new()
+    } else {
+        format!(
+            "// Kani may run out of memory here (heap data, parsing); {} is the usual technique.\n",
+            candidate.technique.label()
+        )
+    };
 
     let name = last_segment(&candidate.item);
     let mut setup = String::new();
@@ -1302,14 +1335,16 @@ pub fn kani_harness(report: &AssuranceReport, item: &str) -> Result<String, Stri
         String::new()
     };
     Ok(format!(
-        "// Paste into {file}, then run: cargo kani --harness {name}_never_fails\n\
+        "{costly}// Paste into {file}, then run: cargo kani --harness {name}_never_fails\n\
          // Once per workspace, in the [lints.rust] table that applies to the crate:\n\
          // unexpected_cfgs = {{ level = \"warn\", check-cfg = ['cfg(kani)'] }}\n\
          #[cfg(kani)]\n\
          mod {name}_proofs {{\n    \
              use super::*;\n\n    \
              #[kani::proof]\n{unwind}    \
-             fn {name}_never_fails() {{\n{setup}        \
+             fn {name}_never_fails() {{\n        \
+                 // kani::any() also tries inputs no caller passes. Where callers guarantee\n        \
+                 // more, such as an offset within a slice, use kani::any_where(..).\n{setup}        \
                  let _result = {item}({arguments});\n        \
                  // Covers panics, overflow and bounds. Add what the result must satisfy:\n        \
                  // assert!(..);\n    \

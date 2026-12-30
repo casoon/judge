@@ -10,21 +10,21 @@ assurance: 3 in place, 0 partial, 6 missing, 0 not applicable
                                     -> cargo deny init
   missing  mutation-testing         no cargo-mutants configuration, report or workflow step
                                     -> cargo mutants --file src/rules/slopsquat.rs, then cargo judge coverage --mutants-json mutants.out/outcomes.json
-  missing  property-tests           no property-test crate; 16 functions have generatable inputs
+  missing  property-tests           no property-test crate; 17 functions have generatable inputs
                                     -> cargo add --dev proptest
   missing  fuzzing                  no cargo-fuzz package; 6 functions turn text or bytes into a Result or Option
                                     -> cargo fuzz init (needs a nightly toolchain)
   ok       model-checking           1 kani harnesses
 
-candidates: 16 functions, 15 of them not named in a harness, property test or fuzz target
+candidates: 17 functions, 16 of them not named in a harness, property test or fuzz target
   kani (1)
     days_from_civil — src/rules/slopsquat.rs:1119 (16 arithmetic)
   fuzzing (6)
     literal_end — src/rules/slop_text.rs:36 (18 arithmetic, 3 indexing, 5 slicing)
     block_comment_end — src/rules/slop_text.rs:89 (7 arithmetic, 1 slicing)
     phrase_at_word_boundary — src/rules/slop_text.rs:345 (3 arithmetic, 5 slicing)
-  property test (8)
+  property test (9)
     extract_comments — src/rules/slop_text.rs:116 (6 arithmetic, 1 indexing, 8 slicing)
     levenshtein — src/rules/slopsquat.rs:127 (7 arithmetic, 8 indexing)
-    line_of — src/rules/release_profile.rs:219 (1 arithmetic, 1 slicing, 1 unwrap)
-not listed: 187 functions need constructed input, 11 use floating point, 5 have side effects
+    shannon_entropy — src/rules/security.rs:1036 (4 arithmetic, 1 division)
+not listed: 196 functions need constructed input, 1 use floating point, 5 have side effects

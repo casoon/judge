@@ -77,13 +77,13 @@ fn a_workspace_runs_what_it_is_set_up_for() {
             ("dependency-policy", "cargo deny check".to_string()),
             (
                 "model-checking",
-                "cargo kani --workspace --output-format terse".to_string()
+                "cargo kani --output-format terse -p app".to_string()
             ),
             ("fuzzing", fuzz("one")),
             ("fuzzing", fuzz("two")),
             (
                 "mutation-testing",
-                "cargo mutants --workspace --file src/lib.rs".to_string()
+                "cargo mutants --workspace --output .judge --file src/lib.rs".to_string()
             ),
         ]
     );
@@ -153,6 +153,7 @@ fn a_verdict_needs_the_summary_of_the_tool() {
     let kani_failed = "Complete - 2 successfully verified harnesses, 1 failures, 3 total.\n";
     let kani_ok = "Complete - 1 successfully verified harnesses, 0 failures, 1 total.\n";
     let mutants = "31 mutants tested in 2m: 3 missed, 27 caught, 1 unviable\n";
+    let caught = "49 mutants tested in 3m: 41 caught, 5 unviable, 3 timeouts\n";
     let crash = "Failing input:\n\n\tfuzz/artifacts/bad/crash-1\n";
     let build = "error: could not compile\n";
     for (tool, code, output, expected) in [
@@ -189,9 +190,11 @@ fn a_verdict_needs_the_summary_of_the_tool() {
         (Tool::Fuzz, 0, "Done 100 runs in 5 second(s)\n", Passed),
         (Tool::Fuzz, 1, crash, Failed),
         (Tool::Fuzz, 1, build, Error),
-        (Tool::Mutants, 0, mutants, Passed),
+        (Tool::Mutants, 0, caught, Passed),
         (Tool::Mutants, 2, mutants, Failed),
-        (Tool::Mutants, 3, mutants, Passed),
+        (Tool::Mutants, 3, caught, Passed),
+        // Missed mutants and a timeout in one run also end with 3.
+        (Tool::Mutants, 3, mutants, Failed),
         (
             Tool::Mutants,
             4,
@@ -231,4 +234,11 @@ fn a_skipped_check_is_an_error_only_when_it_was_asked_for() {
         ..options()
     };
     assert_eq!(execute(skipped(), &required, false).errors.len(), 1);
+}
+
+#[test]
+fn a_failed_proof_is_named() {
+    let output = "Manual Harness Summary:\nVerification failed for - p::bad\nComplete - 2 successfully verified harnesses, 1 failures, 3 total.\n";
+    let (_, detail) = interpret(Tool::Kani, Some(1), output);
+    assert!(detail.ends_with("failed: p::bad"), "{detail}");
 }
