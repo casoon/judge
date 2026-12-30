@@ -278,6 +278,9 @@ pub struct BoundaryConfig {
     pub feature_matrix: FeatureMatrixConfig,
     #[serde(default)]
     pub deep: DeepConfig,
+    /// What the workspace must not lose (see `crate::assurance`).
+    #[serde(default)]
+    pub assurance: crate::assurance::AssuranceConfig,
 }
 
 /// The `judge.toml` `[deep]` table: Deep Tier load options.

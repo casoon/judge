@@ -360,6 +360,7 @@ const REVIEW_COMMANDS = [
   "deps",
   "boundaries",
   "module-graph",
+  "assurance",
   "map",
   "patterns",
   "principles",

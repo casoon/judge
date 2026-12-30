@@ -8,7 +8,7 @@
 //! "Optional: cargo-mutants-Import für Test-Aussagekraft statt
 //! Test-Menge").
 //!
-//! judge never runs `cargo-mutants` itself — same established precedent as
+//! this command never runs `cargo-mutants` itself — same established precedent as
 //! `crate::advisory::advisories`/`crate::advisory::coverage`: only an already-generated report
 //! is read, via `cargo judge coverage --mutants-json PATH` (see
 //! `run_coverage` in `src/main.rs`). Generate one with `cargo mutants`

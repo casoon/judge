@@ -1,6 +1,8 @@
 //! Codebase intelligence for Rust workspaces.
 
 pub mod advisory;
+pub mod assurance;
+pub mod assurance_run;
 pub mod baseline;
 pub mod cfg;
 #[cfg(feature = "deep")]

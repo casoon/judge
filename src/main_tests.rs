@@ -112,6 +112,33 @@ fn write_fixture_crate(dir: &Path) {
     std::fs::write(dir.join("src/lib.rs"), "pub fn hello() {}\n").unwrap();
 }
 
+/// A requirement in `judge.toml` turns the assurance report into a verdict.
+#[test]
+fn assurance_fails_when_a_required_proof_is_missing() {
+    let dir = TempDir::new("assurance-required");
+    write_fixture_crate(&dir);
+    let assurance = || {
+        cli_with(Command::Assurance(AssuranceOptions {
+            action: None,
+            format: OutputFormat::Tty,
+            harness: None,
+        }))
+    };
+    let result = run_in_dir(&dir, assurance(), &mut Vec::new());
+    assert_eq!(exit_code(&result), 0);
+
+    std::fs::write(dir.join("judge.toml"), "[assurance]\nkani = [\"hello\"]\n").unwrap();
+    let mut out = Vec::new();
+    let result = run_in_dir(&dir, assurance(), &mut out);
+    assert_eq!(exit_code(&result), 1);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("NOT MET"), "{text}");
+
+    std::fs::write(dir.join("judge.toml"), "[assurance]\nchecks = [\"x\"]\n").unwrap();
+    let result = run_in_dir(&dir, assurance(), &mut Vec::new());
+    assert_eq!(exit_code(&result), 2);
+}
+
 /// `cargo judge api-surface` end-to-end: a `pub fn` with a `///` doc
 /// comment produces no finding.
 #[test]

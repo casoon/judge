@@ -20,8 +20,9 @@ error handling, unsafe structure and mechanical code smells.
   code written by people, generated or refactored by agents, and it works in archives, CI
   artifacts and vendored code.
 - It is not a linter, formatter or security scanner. It complements Clippy and cargo-audit; an
-  existing `cargo audit --json` report can be cross-referenced, but judge never runs cargo-audit.
-- It makes no network calls unless it is built with the `network` feature and asked for
+  existing `cargo audit --json` report can be cross-referenced. Only
+  [`cargo judge assurance run`](guides/assurance/#run-the-tools) starts other tools, when you call it.
+- judge itself makes no network calls unless it is built with the `network` feature and asked for
   crates.io lookups. There is no SaaS, account or telemetry.
 - It never writes a patch. `refactor` and `fix-preview` rank candidates and describe migrations;
   changing the code stays with you.

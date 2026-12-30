@@ -5,6 +5,7 @@
 
 pub(crate) mod advisory_commands;
 pub(crate) mod analysis_commands;
+pub(crate) mod assurance_command;
 pub(crate) mod baseline_output;
 pub(crate) mod cli;
 pub(crate) mod combined;

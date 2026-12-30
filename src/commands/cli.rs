@@ -1,6 +1,8 @@
 //! Command routing and arguments shared by baseline-aware subcommands.
 
 use crate::ApiSurfaceOptions;
+use crate::AssuranceAction;
+use crate::AssuranceOptions;
 use crate::BoundariesOptions;
 use crate::CliError;
 use crate::CommandOutcome;
@@ -27,6 +29,7 @@ use crate::PrinciplesOptions;
 use crate::RefactorOptions;
 use crate::StructureOptions;
 use crate::run_api_surface;
+use crate::run_assurance;
 use crate::run_boundaries;
 use crate::run_complexity;
 use crate::run_coverage;
@@ -159,6 +162,11 @@ pub(crate) enum Command {
     /// crate's real `mod` tree (see `judge::rules::module_graph`). Subcommand-only:
     /// not part of bare `cargo judge` or `health`.
     ModuleGraph(ModuleGraphOptions),
+    /// Show which correctness checks the workspace has (lints, overflow
+    /// checks, property tests, fuzzing, mutation testing, Kani), which are
+    /// missing, and which functions would gain most. Runs none of the tools;
+    /// `assurance run` does.
+    Assurance(AssuranceOptions),
 }
 
 impl Command {
@@ -197,6 +205,10 @@ impl Command {
             Self::Tests(options) => Some((options.format, "tests")),
             Self::Slop(options) => Some((options.format, "slop")),
             Self::Inspect(options) => Some((options.format, "inspect")),
+            Self::Assurance(options) => Some(match &options.action {
+                Some(AssuranceAction::Run(run)) => (run.format, "assurance-run"),
+                None => (options.format, "assurance"),
+            }),
             Self::Init => None,
         }
     }
@@ -235,6 +247,7 @@ impl Command {
             Self::ApiSurface(options) => run_api_surface(options, out),
             Self::Api(options) => run_api_surface(options, out),
             Self::ModuleGraph(options) => run_module_graph(options, out),
+            Self::Assurance(options) => run_assurance(options, out),
         }
     }
 }
@@ -258,6 +271,14 @@ const JUDGE_TOML_TEMPLATE: &str = r#"# judge configuration. Everything below is 
 # crate = "my-app"
 # from = "domain"
 # forbidden = ["db"]
+
+# What this workspace must not lose: `cargo judge assurance` exits with 1 when
+# a check is missing or a function has no proof or test any more.
+# [assurance]
+# checks = ["dependency-policy", "unsafe-policy"]
+# kani = ["my_checked_function"]
+# property-tests = ["my_parser"]
+# fuzzing = ["my_decoder"]
 
 # Weigh findings of some crates differently in `health --score`.
 # [[crate_profile]]

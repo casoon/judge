@@ -34,6 +34,8 @@ installed version.
 | `init` | Writes a commented starter `judge.toml` into the workspace root; never overwrites an existing one. |
 | `boundaries` | Crate boundaries from `judge.toml` plus dependency cycles. `--graph dot\|mermaid` prints the crate graph instead. |
 | `module-graph` | `unlinked-file` and `orphan-module` findings from each crate's real `mod` tree. |
+| `assurance` | Which correctness checks the workspace has, which are missing, and which functions would gain most. `--harness ITEM` prints a Kani harness. Exits with 1 when a requirement from `[assurance]` in `judge.toml` is not met. See [Assurance](../../guides/assurance/). |
+| `assurance run` | Runs the installed tools the workspace is set up for: cargo-deny or cargo-audit, Kani, cargo-fuzz, cargo-mutants. Builds and runs workspace code; `--dry-run` only shows the commands. |
 | `errors`, `tests`, `unsafe`, `slop` | Focused current-state views with concrete locations and stated Fast-Tier limits. |
 | `coverage` | Imports an existing `cargo-llvm-cov` LCOV report and flags `untested-hotspot` functions. judge never measures coverage itself. |
 

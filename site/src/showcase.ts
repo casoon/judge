@@ -72,6 +72,15 @@ const examples_ = [
       'Compact facts for a refactoring plan: files ordered by measured complexity and the largest clone families. Also available as versioned JSON.',
   },
   {
+    slug: 'assurance',
+    title: 'Assurance',
+    command: 'cargo judge assurance',
+    file: 'assurance.txt',
+    tags: ['assurance', 'kani', 'fuzzing'],
+    description:
+      'Which correctness checks judge’s own tree has and which are missing, and the functions where a proof, fuzzing, a property test or mutation testing would pay off first.',
+  },
+  {
     slug: 'markdown-summary',
     title: 'Markdown summary',
     command: 'cargo judge --format markdown',
