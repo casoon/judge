@@ -24,7 +24,7 @@ A fourth step, the `[assurance]` table in `judge.toml`, makes sure the result is
 | Check | In place when |
 | --- | --- |
 | `pinned-toolchain` | `rust-toolchain.toml` names a version. `stable` counts as partial, because it moves. |
-| `lint-policy` | Every crate has a `[lints]` table. A member that does not inherit `[workspace.lints]` is named; Cargo does not warn about it. |
+| `lint-policy` | Every crate sets lints; declaring `unexpected_cfgs` alone does not count. A member that does not inherit `[workspace.lints]` is named; Cargo does not warn about it. |
 | `unsafe-policy` | Every crate without `unsafe` code forbids or denies it, through lints or `#![forbid(unsafe_code)]`. |
 | `release-overflow-checks` | The effective release profile sets `overflow-checks = true`. Only for workspaces that build binaries. |
 | `dependency-policy` | There is a cargo-deny or cargo-audit configuration, or a workflow names one of them or `osv-scanner`. |
@@ -72,7 +72,7 @@ are well-formed for every day until the end of 9999.
 
 ```sh
 cargo judge assurance run --dry-run                     # show the commands only
-cargo judge assurance run                               # everything that can run
+cargo judge assurance run                               # all but mutation testing
 cargo judge assurance run --only model-checking,fuzzing
 cargo judge assurance run --only mutation-testing --mutants-file src/parser.rs
 ```
@@ -82,7 +82,7 @@ cargo judge assurance run --only mutation-testing --mutants-file src/parser.rs
 | `dependency-policy` | `cargo deny check`, without `deny.toml` `cargo audit` | the tool is installed |
 | `model-checking` | `cargo kani` for the crates with a harness | there is a harness and `cargo kani setup` was run |
 | `fuzzing` | `cargo fuzz run` per target, `--fuzz-seconds` each (default 60) | there is a fuzz target and a nightly toolchain |
-| `mutation-testing` | `cargo mutants` for files with functions that delete files, or the `--mutants-file` globs | cargo-mutants is installed |
+| `mutation-testing` | `cargo mutants` for files with functions that delete files, or the `--mutants-file` globs | it is named with `--only` or `--mutants-file`, and cargo-mutants is installed |
 
 Property tests are part of `cargo test` and are not run again here.
 
@@ -90,8 +90,12 @@ This is the only place where judge starts these tools, and only when you call it
 nothing: what is missing is skipped with the reason. Unlike the rest of judge it builds and runs
 workspace code, the tools may use the network (advisory databases, dependencies), and they write
 where they usually do, such as `target/` and `fuzz/`; mutation results go to
-`.judge/mutants.out/`. Mutation testing and fuzzing
-can take long; Ctrl-C stops them.
+`.judge/mutants.out/`. Mutation testing and fuzzing can take long; Ctrl-C stops them.
+
+**Mutation testing can delete real files.** It runs your tests against changed code. If a test only
+previews a deletion on real files, a mutant without the `dry_run` condition carries it out. Before
+the first run, make sure that every test works in a temporary directory, including `HOME` and
+`CARGO_HOME`, or run it in a sandbox or container.
 
 The tools' own output goes to stderr, the summary to stdout or, with `--format json`, to
 `.judge/assurance-run.json`. The exit code is

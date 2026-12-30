@@ -67,7 +67,10 @@ fn a_workspace_runs_what_it_is_set_up_for() {
             ),
         ],
         &everything(),
-        &options(),
+        &RunOptions {
+            only: RUNNABLE_CHECKS.map(str::to_string).to_vec(),
+            ..options()
+        },
     );
 
     let fuzz = |target| format!("cargo +{NIGHTLY} fuzz run {target} -- -max_total_time=60");
@@ -83,10 +86,41 @@ fn a_workspace_runs_what_it_is_set_up_for() {
             ("fuzzing", fuzz("two")),
             (
                 "mutation-testing",
-                "cargo mutants --workspace --output .judge --file src/lib.rs".to_string()
+                r"cargo mutants --workspace --output .judge --file src/lib.rs --exclude-re '\bproofs::p\b'".to_string()
             ),
         ]
     );
+}
+
+/// From a cleanup tool: a test previewed a deletion on the real Cargo registry,
+/// and a mutant without the `dry_run` condition would have emptied it.
+#[test]
+fn mutation_testing_starts_only_when_asked_for() {
+    let source = "pub fn wipe(p: &std::path::Path) { let _ = std::fs::remove_file(p); }\n";
+    let run = |options: &RunOptions| {
+        let runs = planned(
+            "assurance-run-mutants",
+            &[("src/lib.rs", source)],
+            &everything(),
+            options,
+        );
+        runs.into_iter()
+            .find(|(check, _)| *check == MUTATION_TESTING)
+            .unwrap()
+            .1
+    };
+
+    assert!(run(&options()).contains("--only mutation-testing"));
+    let named = RunOptions {
+        only: vec![MUTATION_TESTING.to_string()],
+        ..options()
+    };
+    assert!(run(&named).starts_with("cargo mutants "));
+    let with_files = RunOptions {
+        mutants_files: vec!["src/*.rs".to_string()],
+        ..options()
+    };
+    assert!(run(&with_files).contains("--file 'src/*.rs'"));
 }
 
 #[test]

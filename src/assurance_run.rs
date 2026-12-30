@@ -183,7 +183,16 @@ impl Invocation {
     }
 
     pub fn command_line(&self) -> String {
-        format!("cargo {}", self.args.join(" "))
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_-+=./:,".contains(c);
+        let args: Vec<String> = self
+            .args
+            .iter()
+            .map(|arg| match arg.chars().all(plain) {
+                true => arg.clone(),
+                false => format!("'{arg}'"),
+            })
+            .collect();
+        format!("cargo {}", args.join(" "))
     }
 }
 
@@ -202,7 +211,7 @@ pub fn plan(
                 DEPENDENCY_POLICY => dependency_policy(&workspace.root, installed),
                 MODEL_CHECKING => model_checking(&workspace.root, report, installed),
                 FUZZING => fuzzing(report, installed, options.fuzz_seconds),
-                _ => mutation_testing(&workspace.root, report, installed, &options.mutants_files),
+                _ => mutation_testing(&workspace.root, report, installed, options),
             };
             match steps {
                 Ok(invocations) => invocations.into_iter().map(Step::Run).collect(),
@@ -290,12 +299,23 @@ fn fuzzing(
         .collect())
 }
 
+/// Starts only when asked for by name: the tests then run against changed code,
+/// and by default that is the code that deletes files. A test that merely
+/// previews a deletion on real files would carry it out once the mutant drops
+/// the `dry_run` condition.
 fn mutation_testing(
     root: &Path,
     report: &AssuranceReport,
     installed: &Installed,
-    selected: &[String],
+    options: &RunOptions,
 ) -> Result<Vec<Invocation>, String> {
+    let selected = &options.mutants_files;
+    if selected.is_empty() && !options.only.iter().any(|only| only == MUTATION_TESTING) {
+        return Err(format!(
+            "changed code can delete real files; check that the tests only touch \
+             temporary directories, then add --only {MUTATION_TESTING}"
+        ));
+    }
     let files: BTreeSet<String> = if selected.is_empty() {
         report
             .candidates
@@ -315,6 +335,15 @@ fn mutation_testing(
     let mut args = vec!["mutants", "--workspace", "--output", MUTANTS_DIR];
     for file in &files {
         args.extend(["--file", file]);
+    }
+    // cargo test does not build the harnesses, so their mutants always survive.
+    let harnesses: Vec<String> = report
+        .harness_names
+        .iter()
+        .map(|name| format!(r"\b{name}\b"))
+        .collect();
+    for harness in &harnesses {
+        args.extend(["--exclude-re", harness]);
     }
     Ok(vec![Invocation::new(Tool::Mutants, root, &args)])
 }
@@ -408,6 +437,12 @@ pub fn execute(plan: Vec<PlannedRun>, options: &RunOptions, dry_run: bool) -> As
 fn run(check: &'static str, invocation: &Invocation) -> RunResult {
     let command = invocation.command_line();
     eprintln!("$ {command}");
+    if invocation.tool == Tool::Mutants {
+        eprintln!(
+            "warning: the tests now run against changed code; a test that touches files outside \
+             a temporary directory can delete them (Ctrl-C stops the run)"
+        );
+    }
     let started = Instant::now();
     let (status, detail) = match stream(invocation) {
         Ok((code, output)) => interpret(invocation.tool, code, &output),
@@ -497,7 +532,7 @@ fn interpret(tool: Tool, code: Option<i32>, output: &str) -> (RunStatus, String)
                         .count();
                     let detail = match warnings {
                         0 => "no known vulnerability".to_string(),
-                        _ => format!("no known vulnerability; {warnings} warnings, see above"),
+                        _ => format!("no known vulnerability; {warnings} warning(s), see above"),
                     };
                     Some((true, detail))
                 }

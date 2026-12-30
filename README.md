@@ -91,7 +91,7 @@ The compiler rules out memory errors in safe code. Whether a sum overflows, a pa
 ```bash
 cargo judge assurance                 # what is there, what is missing, where to start
 cargo judge assurance --harness ITEM  # a Kani harness for one function
-cargo judge assurance run             # run the tools that are installed
+cargo judge assurance run             # run the tools that are installed, except mutation testing
 ```
 
 judge picks the technique from the function itself: integers and fixed arrays go to a proof with Kani, parsers to fuzzing, functions that delete files to mutation testing. `[assurance]` in `judge.toml` then states which functions must keep their proof or test, and `cargo judge assurance` exits with 1 when one is gone:
@@ -102,7 +102,7 @@ checks = ["dependency-policy", "unsafe-policy"]
 kani = ["civil_date_from_days"]
 ```
 
-`assurance run` builds and runs workspace code, and the tools may use the network; every other default command only reads. Details and limits: [Assurance guide](docs/guides/assurance.md).
+`assurance run` builds and runs workspace code, and the tools may use the network. Mutation testing can delete real files when a test touches them, so it starts only with `--only mutation-testing` or `--mutants-file`. Every other default command only reads. Details and limits: [Assurance guide](docs/guides/assurance.md).
 
 ## Deep Tier (`--features deep`)
 

@@ -2,14 +2,14 @@ assurance: 3 in place, 0 partial, 6 missing, 0 not applicable
 
   missing  pinned-toolchain         no rust-toolchain.toml
                                     -> set an exact version (channel = "1.xx.y") in rust-toolchain.toml
-  ok       lint-policy              every crate has a [lints] table
+  ok       lint-policy              every crate sets lints
   ok       unsafe-policy            unsafe code is ruled out in every crate
   missing  release-overflow-checks  integer overflow wraps silently in release builds
                                     -> set overflow-checks = true under [profile.release]; measure first where speed or WebAssembly size matters
   missing  dependency-policy        no cargo-deny or cargo-audit configuration or workflow step
                                     -> cargo deny init
   missing  mutation-testing         no cargo-mutants configuration, report or workflow step
-                                    -> cargo mutants --file src/rules/slopsquat.rs, then cargo judge coverage --mutants-json mutants.out/outcomes.json
+                                    -> check that the tests only touch temporary directories, then cargo judge assurance run --mutants-file src/rules/slopsquat.rs
   missing  property-tests           no property-test crate; 17 functions have generatable inputs
                                     -> cargo add --dev proptest
   missing  fuzzing                  no cargo-fuzz package; 6 functions turn text or bytes into a Result or Option

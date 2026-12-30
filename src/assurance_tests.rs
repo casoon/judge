@@ -356,3 +356,14 @@ fn a_costly_proof_is_offered_with_a_warning() {
     assert!(harness.starts_with("// Kani may run out of memory"));
     syn::parse_file(&harness).expect("the harness must parse");
 }
+
+#[test]
+fn declaring_a_cfg_is_not_a_lint_policy() {
+    let dir = TempDir::new("assurance-cfg-lint");
+    let manifest = format!(
+        "{MANIFEST}[lints.rust]\nunexpected_cfgs = {{ level = \"warn\", check-cfg = ['cfg(kani)'] }}\n"
+    );
+    let report = report_for(&dir, &manifest, &[("src/lib.rs", "")]);
+
+    assert_eq!(status(&report, "lint-policy"), CheckStatus::Missing);
+}

@@ -190,6 +190,8 @@ pub struct AssuranceReport {
     #[serde(skip)]
     pub(crate) crates_with_harnesses: BTreeSet<String>,
     #[serde(skip)]
+    pub(crate) harness_names: BTreeSet<String>,
+    #[serde(skip)]
     pub(crate) kani_contracts: usize,
     /// Directory of the fuzzed package and the target's name.
     #[serde(skip)]
@@ -251,6 +253,7 @@ struct Scan {
     not_listed: NotListed,
     kani_harnesses: usize,
     crates_with_harnesses: BTreeSet<String>,
+    harness_names: BTreeSet<String>,
     /// Functions with a `kani::requires`/`ensures` clause: name → location.
     kani_contracts: BTreeMap<String, String>,
     kani_checked_contracts: BTreeSet<String>,
@@ -310,6 +313,7 @@ pub fn analyze(workspace: &Workspace) -> AssuranceReport {
         analysis_errors: scan.errors,
         named_in,
         crates_with_harnesses: scan.crates_with_harnesses,
+        harness_names: scan.harness_names,
         kani_contracts: scan.kani_contracts.len(),
         fuzz_targets: fuzz_dirs.iter().flat_map(|dir| fuzz_targets(dir)).collect(),
     }
@@ -463,6 +467,7 @@ fn scan_kani(site: &FunctionSite<'_>, file: &Path, scan: &mut Scan) {
     }
     if harness {
         scan.kani_harnesses += 1;
+        scan.harness_names.insert(site.qualified_name.clone());
         collect_idents(site.block.to_token_stream(), &mut scan.named_in_kani);
     }
 }
@@ -928,24 +933,38 @@ fn inherits_workspace_lints(manifest: Option<&toml::Value>) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether a `[lints]` table decides anything about the code. Declaring
+/// `cfg(kani)` in `unexpected_cfgs` does not.
+fn sets_a_lint(lints: &toml::Value) -> bool {
+    lints.as_table().is_some_and(|lints| {
+        lints.values().any(|tool| match tool {
+            toml::Value::Table(tool) => tool.keys().any(|lint| lint != "unexpected_cfgs"),
+            workspace => workspace.as_bool() == Some(true),
+        })
+    })
+}
+
 fn lints_check(
     root: Option<&toml::Value>,
     manifests: &[(&CrateInfo, Option<toml::Value>)],
 ) -> Check {
     const ID: &str = "lint-policy";
-    let shared = root.is_some_and(|root| lookup(root, &["workspace", "lints"]).is_some());
+    let shared = root
+        .and_then(|root| lookup(root, &["workspace", "lints"]))
+        .is_some_and(sets_a_lint);
     let without: Vec<&str> = manifests
         .iter()
         .filter(|(_, manifest)| {
             let own = manifest
                 .as_ref()
-                .is_some_and(|manifest| manifest.get("lints").is_some());
+                .and_then(|manifest| manifest.get("lints"))
+                .is_some_and(sets_a_lint);
             !own || (!shared && inherits_workspace_lints(manifest.as_ref()))
         })
         .map(|(krate, _)| krate.name.as_str())
         .collect();
     if without.is_empty() {
-        return check(ID, CheckStatus::Present, "every crate has a [lints] table");
+        return check(ID, CheckStatus::Present, "every crate sets lints");
     }
     if shared {
         return gap(
@@ -963,7 +982,7 @@ fn lints_check(
     gap(
         ID,
         status,
-        format!("no [lints] table in {}", list(&without)),
+        format!("no lints set in {}", list(&without)),
         "declare [workspace.lints] once and inherit it in every crate",
     )
 }
@@ -1120,7 +1139,10 @@ fn count(candidates: &[Candidate], techniques: &[Technique]) -> usize {
 
 fn mutation_check(root: &Path, workflows: &str, candidates: &[Candidate]) -> Check {
     const ID: &str = "mutation-testing";
-    if let Some(path) = first_existing(root, &[".cargo/mutants.toml", "mutants.out"]) {
+    if let Some(path) = first_existing(
+        root,
+        &[".cargo/mutants.toml", "mutants.out", ".judge/mutants.out"],
+    ) {
         return check(ID, CheckStatus::Present, path);
     }
     if workflows.contains("cargo mutants") || workflows.contains("cargo-mutants") {
@@ -1128,14 +1150,14 @@ fn mutation_check(root: &Path, workflows: &str, candidates: &[Candidate]) -> Che
     }
     // Start where a missed safeguard costs most, else at any other candidate.
     let start = candidates.first().map_or(String::new(), |first| {
-        format!(" --file {}", first.file.display())
+        format!(" --mutants-file {}", first.file.display())
     });
     gap(
         ID,
         CheckStatus::Missing,
         "no cargo-mutants configuration, report or workflow step",
         format!(
-            "cargo mutants{start}, then cargo judge coverage --mutants-json mutants.out/outcomes.json"
+            "check that the tests only touch temporary directories, then cargo judge assurance run{start}"
         ),
     )
 }

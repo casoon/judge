@@ -413,7 +413,8 @@ struct AssuranceRunOptions {
     )]
     only: Vec<String>,
     /// Files for mutation testing, as globs relative to the workspace root.
-    /// Default: files with functions that delete files.
+    /// Mutation testing runs only with this option or when --only names it;
+    /// the default is then the files with functions that delete files.
     #[arg(long, value_name = "GLOB")]
     mutants_file: Vec<String>,
     /// Seconds per fuzz target.
