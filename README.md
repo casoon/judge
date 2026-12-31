@@ -54,6 +54,7 @@ Pre-1.0 (v0.8.0): interfaces and rules may still change between minor versions; 
 - `cargo judge boundaries` — opt-in crate boundaries from `judge.toml`, plus dependency cycles; `--graph dot|mermaid` prints the crate dependency graph itself instead of checking rules
 - `cargo judge assurance` — which correctness checks a workspace has (toolchain, lints, `unsafe` policy, overflow checks, dependency policy, mutation testing, property tests, fuzzing, Kani), which are missing, and which functions would gain most; `--harness ITEM` prints a [Kani](https://model-checking.github.io/kani/) harness for one of them
 - `cargo judge assurance run` — runs the installed ones of these tools (cargo-deny or cargo-audit, Kani, cargo-fuzz, cargo-mutants) and sums up the results; the only command that starts them, and it installs nothing (see [Assurance](#assurance))
+- `cargo judge publish-check [-p CRATE]` — what stands between the publishable crates and a release on crates.io: what the registry refuses, what a visitor misses (metadata, README, license text, archive size, benchmarks), and code to read again before others depend on it (see [Publish check](docs/guides/publish-check.md))
 - `cargo judge errors`, `tests`, `unsafe`, `slop` — focused current-state projections with concrete locations and stated Fast-Tier limits
 - `cargo judge refactor [PATH]` — deterministic, evidence-backed refactoring review queue; `--format json` includes a ranked `next_actions` summary (top 10, derived from the same candidate ranking) alongside the full candidate list; it never invents a patch
 - `cargo judge module-graph` — `unlinked-file` and `orphan-module` findings from each crate's real `mod` tree
@@ -164,6 +165,7 @@ cargo judge --progress judge-progress.jsonl  # live, versioned JSONL phases
 cargo judge dupes --mode mild  # production duplicate spans (test code: --include-tests)
 cargo judge deps --format json # dependency findings as JSON
 cargo judge assurance          # correctness checks: present, missing, where to start
+cargo judge publish-check      # is a crate ready for crates.io
 cargo judge assurance run --dry-run  # the verifier, fuzzer and test commands that would run
 cargo judge deps --why syn      # one dependency's usages, features, kind, and graph paths
 cargo judge health --score     # health score, 0-100 + letter grade

@@ -29,6 +29,7 @@ use commands::combined_analysis::collect_findings;
 use commands::combined_analysis::collect_findings_with_progress;
 use commands::deep_commands::{run_dead_code, run_explain};
 use commands::health_command::run as run_health;
+use commands::publish_command::run_publish_check;
 use commands::workspace_commands::{
     run_complexity, run_impact, run_inspect, run_map, run_refactor, run_structure,
 };
@@ -399,6 +400,17 @@ enum AssuranceAction {
     /// every other command, this builds and runs workspace code, and the
     /// tools may use the network.
     Run(AssuranceRunOptions),
+}
+
+#[derive(Debug, Args)]
+struct PublishCheckOptions {
+    /// Examine this crate only (repeatable). Default: every crate of the
+    /// workspace that can be published.
+    #[arg(short, long, value_name = "CRATE")]
+    package: Vec<String>,
+    /// Output format.
+    #[arg(long, value_enum, default_value = "tty")]
+    format: OutputFormat,
 }
 
 #[derive(Debug, Args)]
@@ -917,7 +929,7 @@ fn add_json_header(
             .map_or(0, Vec::len)
     };
     let findings = array_len("findings");
-    let candidates = array_len("candidates") + array_len("heuristics");
+    let candidates = array_len("candidates") + array_len("heuristics") + array_len("leads");
     let errors = array_len("errors") + array_len("analysis_errors");
     let blocking = matches!(result, Ok(CommandOutcome::FindingsFound));
     let (assessment, action_required, summary) = if errors > 0 {

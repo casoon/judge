@@ -33,7 +33,7 @@
 //! counts as well.
 
 use crate::functions::{FunctionSite, walk_functions};
-use crate::ingest::{CrateInfo, EntryPointKind, Workspace};
+use crate::ingest::{CrateInfo, EntryPointKind, SourceFile, Workspace};
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use serde::{Deserialize, Serialize};
@@ -350,6 +350,20 @@ fn features_binaries_need(krate: &CrateInfo) -> Vec<String> {
     features.into_iter().collect()
 }
 
+/// Tests, benches, examples and the build script are compiled as crates of
+/// their own.
+fn is_crate_of_its_own(krate: &CrateInfo, file: &SourceFile) -> bool {
+    ["tests", "benches", "examples", "build.rs"]
+        .iter()
+        .any(|path| file.path.starts_with(krate.root.join(path)))
+}
+
+/// Authored code of the library or a binary. Files that only `#[cfg(test)]`
+/// declares have to be left out separately.
+pub(crate) fn is_library_file(krate: &CrateInfo, file: &SourceFile) -> bool {
+    file.kind.is_locally_reportable() && !is_crate_of_its_own(krate, file)
+}
+
 fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
     // A set: `crate-type = ["cdylib", "rlib"]` lists the same root twice.
     let roots: BTreeSet<&Path> = krate
@@ -381,9 +395,7 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
         if roots.contains(file.path.as_path()) && forbids_unsafe(&parsed.ast.attrs) {
             forbidding_roots += 1;
         }
-        let is_own_crate = ["tests", "benches", "examples", "build.rs"]
-            .iter()
-            .any(|path| file.path.starts_with(krate.root.join(path)));
+        let is_own_crate = is_crate_of_its_own(krate, file);
         if contains_ident(parsed.ast.to_token_stream(), "unsafe") {
             if is_own_crate {
                 &mut scan.crates_with_unsafe_elsewhere
@@ -393,8 +405,7 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
             .insert(krate.name.clone());
         }
         PropertyTests(&mut scan.named_in_property_test).visit_file(&parsed.ast);
-        let is_library_code =
-            file.kind.is_locally_reportable() && !test_files.contains(&file.path) && !is_own_crate;
+        let is_library_code = is_library_file(krate, file) && !test_files.contains(&file.path);
         walk_functions(&parsed.ast, |site| {
             scan_kani(&site, &shown, scan);
             if is_library_code && !site.is_test_context {
@@ -427,7 +438,7 @@ fn contains_ident(tokens: TokenStream, name: &str) -> bool {
     })
 }
 
-fn collect_idents(tokens: TokenStream, names: &mut BTreeSet<String>) {
+pub(crate) fn collect_idents(tokens: TokenStream, names: &mut BTreeSet<String>) {
     for token in tokens {
         match token {
             TokenTree::Ident(ident) => {

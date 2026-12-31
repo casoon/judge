@@ -67,7 +67,7 @@ The server speaks MCP over stdio.
 | `explain_finding` | `cargo-judge explain-rule <rule-id> --format json` |
 | `inspect_symbol` | `cargo-judge explain <item-path> --why-live --format json [--include-tests] [--expand]` (needs a `--features deep` build) |
 | `fix_preview` | `cargo-judge fix-preview <pattern-id> --format json` |
-| `review` | `cargo-judge <inspect\|structure\|complexity\|refactor\|api\|api-surface\|errors\|tests\|unsafe\|slop\|deps\|boundaries\|module-graph\|map\|patterns\|principles> --format json` |
+| `review` | `cargo-judge <inspect\|structure\|complexity\|refactor\|api\|api-surface\|errors\|tests\|unsafe\|slop\|deps\|boundaries\|module-graph\|assurance\|publish-check\|map\|patterns\|principles> --format json` |
 | `compare` | `cargo-judge compare <path> --format json` |
 | `save_baseline` | `cargo-judge [health\|dupes\|dead-code] --save-baseline --format json` |
 

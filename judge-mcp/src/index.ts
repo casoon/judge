@@ -361,6 +361,7 @@ const REVIEW_COMMANDS = [
   "boundaries",
   "module-graph",
   "assurance",
+  "publish-check",
   "map",
   "patterns",
   "principles",

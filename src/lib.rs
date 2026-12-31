@@ -16,6 +16,7 @@ mod manifest;
 pub mod markdown;
 pub mod parse;
 pub mod pattern_baseline;
+pub mod publish;
 #[cfg(feature = "deep")]
 pub mod reachability;
 pub mod refactor_map;

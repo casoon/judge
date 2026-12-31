@@ -1,0 +1,327 @@
+use super::*;
+use crate::test_util::TempDir;
+
+const COMPLETE: &str = r#"[package]
+name = "demo-crate"
+version = "0.3.0"
+edition = "2021"
+description = "A demo"
+license = "MIT"
+repository = "https://example.com/demo"
+rust-version = "1.80"
+keywords = ["one", "two", "three", "four", "five"]
+categories = ["command-line-utilities"]
+[lib]
+path = "src/lib.rs"
+[[bench]]
+name = "speed"
+path = "benches/speed.rs"
+"#;
+const README: &str =
+    "# demo\n```toml\n[dependencies]\ndemo-crate = \"0.3\"\n```\n```rust\ndemo_crate::f();\n```\n";
+const LIB: &str = "#[doc = include_str!(\"../README.md\")]\npub struct Readme;\n";
+
+fn report(dir: &TempDir, manifest: &str, files: &[(&str, &str)]) -> PublishReport {
+    let all = [
+        ("Cargo.toml", manifest),
+        ("benches/speed.rs", "fn main() {}\n"),
+    ];
+    for (path, text) in all.iter().chain(files) {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let workspace = crate::ingest::load(Some(&dir.join("Cargo.toml"))).unwrap();
+    analyze(&workspace, &[]).unwrap()
+}
+
+fn status(report: &PublishReport, id: &str) -> PublishStatus {
+    find(report, id).status
+}
+
+fn find<'a>(report: &'a PublishReport, id: &str) -> &'a PublishCheck {
+    report.crates[0]
+        .checks
+        .iter()
+        .find(|check| check.id == id)
+        .unwrap()
+}
+
+#[test]
+fn a_complete_crate_passes_every_check() {
+    let dir = TempDir::new("publish-complete");
+    let report = report(
+        &dir,
+        COMPLETE,
+        &[
+            ("src/lib.rs", LIB),
+            ("README.md", README),
+            ("LICENSE", "MIT"),
+        ],
+    );
+
+    assert_eq!(report.analysis_errors, Vec::<String>::new());
+    for check in &report.crates[0].checks {
+        assert_eq!(check.status, PublishStatus::Ok, "{check:?}");
+    }
+    assert!(!report.is_blocked());
+}
+
+#[test]
+fn what_the_registry_refuses_blocks() {
+    let dir = TempDir::new("publish-blocked");
+    let manifest = COMPLETE
+        .replace("description = \"A demo\"\n", "")
+        .replace("\"five\"", "\"five\", \"two words\"");
+    let report = report(&dir, &manifest, &[("src/lib.rs", "")]);
+
+    let accepted = find(&report, "accepted");
+    assert_eq!(accepted.status, PublishStatus::Blocked);
+    for part in ["no description", "6 keywords", "two words"] {
+        assert!(accepted.detail.contains(part), "{}", accepted.detail);
+    }
+    assert!(report.is_blocked());
+}
+
+/// cargo strips the path of a dev-dependency, so only the other one counts.
+#[test]
+fn a_path_dependency_needs_a_version_and_a_published_crate() {
+    let dir = TempDir::new("publish-path-deps");
+    let member = |name: &str, extra: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{extra}")
+    };
+    let manifest = format!(
+        "{COMPLETE}[dependencies]\nopen = {{ path = \"open\" }}\nclosed = {{ path = \"closed\", version = \"0.1\" }}\n[dev-dependencies]\nhelper = {{ path = \"helper\" }}\n[workspace]\nmembers = [\"open\", \"closed\", \"helper\"]\n"
+    );
+    let report = report(
+        &dir,
+        &manifest,
+        &[
+            ("src/lib.rs", ""),
+            ("open/Cargo.toml", &member("open", "")),
+            ("open/src/lib.rs", ""),
+            ("closed/Cargo.toml", &member("closed", "publish = false\n")),
+            ("closed/src/lib.rs", ""),
+            ("helper/Cargo.toml", &member("helper", "publish = false\n")),
+            ("helper/src/lib.rs", ""),
+        ],
+    );
+
+    let detail = &find(&report, "accepted").detail;
+    assert!(
+        detail.contains("path dependency open has no version"),
+        "{detail}"
+    );
+    assert!(detail.contains("depends on closed"), "{detail}");
+    assert!(!detail.contains("helper"), "{detail}");
+    assert_eq!(report.not_published, ["closed", "helper"]);
+}
+
+#[test]
+fn an_unknown_category_and_unused_keywords_are_a_gap() {
+    let dir = TempDir::new("publish-category");
+    let manifest = COMPLETE
+        .replace("command-line-utilities", "cli-tools")
+        .replace(", \"five\"", "");
+    let report = report(&dir, &manifest, &[("src/lib.rs", "")]);
+
+    let metadata = find(&report, "metadata");
+    assert_eq!(metadata.status, PublishStatus::Gap);
+    assert!(metadata.detail.contains("no category \"cli-tools\""));
+    assert!(metadata.detail.contains("1 of 5 keywords unused"));
+    assert!(
+        CATEGORIES
+            .lines()
+            .any(|slug| slug == "parsing" || slug == "parser-implementations")
+    );
+}
+
+#[test]
+fn a_readme_with_an_old_version_is_a_gap() {
+    let dir = TempDir::new("publish-readme");
+    let old = README.replace("\"0.3\"", "{ version = \"0.2\", features = [\"x\"] }");
+    let report = report(&dir, COMPLETE, &[("src/lib.rs", ""), ("README.md", &old)]);
+
+    let detail = &find(&report, "readme").detail;
+    assert!(detail.contains("demo-crate = \"0.2\""), "{detail}");
+    assert!(detail.contains("examples are not compiled"), "{detail}");
+    assert_eq!(status(&report, "license-file"), PublishStatus::Gap);
+}
+
+/// The page of a program shows how to call it, not Rust code.
+#[test]
+fn a_program_needs_no_rust_example_and_no_benchmark() {
+    let dir = TempDir::new("publish-program");
+    let manifest = COMPLETE.split("[[bench]]").next().unwrap();
+    let report = report(
+        &dir,
+        manifest,
+        &[
+            ("src/lib.rs", ""),
+            ("src/main.rs", "fn main() {}"),
+            ("README.md", "# demo"),
+        ],
+    );
+
+    assert_eq!(status(&report, "readme"), PublishStatus::Ok);
+    assert!(
+        report.crates[0]
+            .checks
+            .iter()
+            .all(|check| check.id != "benchmarks")
+    );
+}
+
+#[test]
+fn features_docs_rs_does_not_build_are_named() {
+    let dir = TempDir::new("publish-docs-rs");
+    let manifest = format!("{COMPLETE}[features]\ndefault = [\"std\"]\nstd = []\nserde = []\n");
+    let without = report(&dir, &manifest, &[("src/lib.rs", "")]);
+    let detail = &find(&without, "docs-rs").detail;
+    assert!(
+        detail.contains("serde") && !detail.contains("std"),
+        "{detail}"
+    );
+
+    let dir = TempDir::new("publish-docs-rs-set");
+    let manifest = format!("{manifest}[package.metadata.docs.rs]\nall-features = true\n");
+    let with = report(&dir, &manifest, &[("src/lib.rs", "")]);
+    assert_eq!(status(&with, "docs-rs"), PublishStatus::Ok);
+}
+
+#[test]
+fn large_test_data_in_the_archive_is_a_gap() {
+    let dir = TempDir::new("publish-content");
+    let corpus = "x".repeat(600 * 1024);
+    let report = report(
+        &dir,
+        COMPLETE,
+        &[("src/lib.rs", ""), ("tests/corpus/big.txt", &corpus)],
+    );
+
+    let content = find(&report, "package-content");
+    assert_eq!(content.status, PublishStatus::Gap);
+    assert!(
+        content.detail.contains("600 KiB of it"),
+        "{}",
+        content.detail
+    );
+    let package = report.crates[0].package.as_ref().unwrap();
+    assert_eq!(package.largest[0].path, "tests/corpus/big.txt");
+}
+
+/// The kinds of leads in one function.
+fn leads(source: &str) -> Vec<LeadKind> {
+    let file = syn::parse_file(source).unwrap();
+    let exported = exported_impl_lines(&file);
+    let mut found = Vec::new();
+    walk_functions(&file, |site| {
+        let line = site.ident_span.start().line;
+        let is_exported =
+            is_foreign_boundary(&site) || exported.iter().any(|lines| lines.contains(&line));
+        found.extend(function_leads(&site, is_exported).into_keys());
+    });
+    found
+}
+
+/// The three panics in BarrierLab had this form.
+#[test]
+fn text_cut_at_the_length_of_another_text() {
+    let cut = "fn f(name: &str, prefix: &str) -> bool { name.len() >= prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(prefix) }";
+    let in_closure = "fn f(id: Option<&str>) { let Some(id) = id else { return }; let g = |p: &str| id.len() >= p.len() && id[..p.len()].eq_ignore_ascii_case(p); }";
+    assert_eq!(leads(cut), [LeadKind::StrSlice]);
+    assert_eq!(leads(in_closure), [LeadKind::StrSlice]);
+
+    for harmless in [
+        "fn f(name: &str, p: &str) -> &str { if name.starts_with(p) { &name[p.len()..] } else { name } }",
+        "fn f(name: &str, p: &str) -> bool { name.get(..p.len()).is_some_and(|h| h == p) }",
+        "fn f(name: &str, p: &str) -> Option<&str> { let h = name.get(..p.len())?; (h == p).then(|| &name[p.len()..]) }",
+        "fn f(a: &[u8], b: &[u8]) -> bool { a[..b.len()] == *b }",
+    ] {
+        assert_eq!(leads(harmless), [], "{harmless}");
+    }
+}
+
+#[test]
+fn recursion_counts_only_without_a_visible_limit() {
+    assert_eq!(
+        leads("fn walk(n: &Node) { for c in &n.children { walk(c); } }"),
+        [LeadKind::Recursion]
+    );
+    assert_eq!(
+        leads("impl P { fn expr(&mut self) { self.expr(); } }"),
+        [LeadKind::Recursion]
+    );
+    for harmless in [
+        "fn walk(n: &Node, depth: u32) { if depth < 9 { walk(n, depth + 1); } }",
+        // Delegation to another value or type of the same method name.
+        "impl P { fn expr(&self) { self.inner.expr(); } }",
+        "impl P { fn new() { Q::new(); } }",
+        "impl P { fn trim(&self) { trim(self.0); } }",
+    ] {
+        assert_eq!(leads(harmless), [], "{harmless}");
+    }
+}
+
+#[test]
+fn floats_from_text_need_a_finite_check() {
+    for open in [
+        "fn f(s: &str) -> Option<f64> { s.parse::<f64>().ok() }",
+        "fn f(s: &str) -> Option<f32> { let x: f32 = s.parse().ok()?; Some(x) }",
+        "fn f(s: &str) { f64::from_str(s); }",
+        "fn f(s: &str) -> Option<f64> { match s { \"INF\" => None, _ => s.parse().ok() } }",
+    ] {
+        assert_eq!(leads(open), [LeadKind::FloatParse], "{open}");
+    }
+    assert_eq!(
+        leads("fn f(s: &str) -> Option<f64> { s.parse::<f64>().ok().filter(|x| x.is_finite()) }"),
+        []
+    );
+    assert_eq!(leads("fn f(s: &str) { s.parse::<u64>(); }"), []);
+}
+
+#[test]
+fn a_placeholder_can_be_the_start_of_another() {
+    assert_eq!(
+        leads("fn f(t: &str, v: &str) -> String { t.replace(\"$x\", v) }"),
+        [LeadKind::PlaceholderReplace]
+    );
+    assert_eq!(
+        leads("fn f(t: &str, k: &str, v: &str) -> String { t.replace(&format!(\"${k}\"), v) }"),
+        [LeadKind::PlaceholderReplace]
+    );
+    assert_eq!(
+        leads("fn f(t: &str) -> String { t.replace(\"{{x}}\", \"\") }"),
+        []
+    );
+    assert_eq!(
+        leads("fn f(t: &str) -> String { t.replace(\"$\", \"\") }"),
+        []
+    );
+}
+
+#[test]
+fn exported_functions_that_can_panic() {
+    assert_eq!(
+        leads("#[wasm_bindgen] pub fn at(d: &[u8], i: usize) -> u8 { d[i] }"),
+        [LeadKind::BoundaryPanic]
+    );
+    assert_eq!(
+        leads("#[wasm_bindgen] impl H { pub fn at(&self, i: usize) -> u8 { self.d[i] } }"),
+        [LeadKind::BoundaryPanic]
+    );
+    assert_eq!(leads("pub fn at(d: &[u8], i: usize) -> u8 { d[i] }"), []);
+}
+
+#[test]
+fn collected_chars_and_unicode_case() {
+    assert_eq!(
+        leads("fn f(s: &str) { let c: Vec<char> = s.chars().collect(); }"),
+        [LeadKind::CharsCollected]
+    );
+    assert_eq!(
+        leads("fn f(s: &str) { let c = s.to_lowercase().chars().collect::<Vec<_>>(); }"),
+        [LeadKind::CharsCollected, LeadKind::UnicodeCase]
+    );
+    assert_eq!(leads("fn f(s: &str) { s.to_ascii_lowercase(); }"), []);
+}
