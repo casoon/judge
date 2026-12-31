@@ -263,14 +263,23 @@ fn model_checking(
     if !installed.kani_set_up {
         return Err("kani is not set up; cargo kani setup downloads its verifier".to_string());
     }
-    let mut args = vec!["kani", "--output-format", "terse"];
-    for name in &report.crates_with_harnesses {
-        args.extend(["-p", name]);
-    }
-    if report.kani_contracts > 0 {
-        args.extend(["-Z", "function-contracts"]);
-    }
-    Ok(vec![Invocation::new(Tool::Kani, root, &args)])
+    // One run per crate: a crate that does not build must not hide the results
+    // of the others.
+    Ok(report
+        .crates_with_harnesses
+        .iter()
+        .map(|(name, features)| {
+            let features = features.join(",");
+            let mut args = vec!["kani", "--output-format", "terse", "-p", name];
+            if !features.is_empty() {
+                args.extend(["--features", &features]);
+            }
+            if report.kani_contracts > 0 {
+                args.extend(["-Z", "function-contracts"]);
+            }
+            Invocation::new(Tool::Kani, root, &args)
+        })
+        .collect())
 }
 
 fn fuzzing(
@@ -337,13 +346,10 @@ fn mutation_testing(
         args.extend(["--file", file]);
     }
     // cargo test does not build the harnesses, so their mutants always survive.
-    let harnesses: Vec<String> = report
-        .harness_names
-        .iter()
-        .map(|name| format!(r"\b{name}\b"))
-        .collect();
-    for harness in &harnesses {
-        args.extend(["--exclude-re", harness]);
+    let harnesses: Vec<&str> = report.harness_names.iter().map(String::as_str).collect();
+    let harnesses = format!(r"\b({})\b", harnesses.join("|"));
+    if !report.harness_names.is_empty() {
+        args.extend(["--exclude-re", &harnesses]);
     }
     Ok(vec![Invocation::new(Tool::Mutants, root, &args)])
 }

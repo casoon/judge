@@ -367,3 +367,47 @@ fn declaring_a_cfg_is_not_a_lint_policy() {
 
     assert_eq!(status(&report, "lint-policy"), CheckStatus::Missing);
 }
+
+/// Cargo lists the root once per crate type.
+#[test]
+fn a_root_with_two_crate_types_counts_once() {
+    let dir = TempDir::new("assurance-crate-types");
+    let manifest = format!("{MANIFEST}[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n");
+    let report = report_for(
+        &dir,
+        &manifest,
+        &[("src/lib.rs", "#![forbid(unsafe_code)]\n")],
+    );
+
+    assert_eq!(status(&report, "unsafe-policy"), CheckStatus::Present);
+}
+
+#[test]
+fn unsafe_code_in_an_example_is_not_blamed_on_the_library() {
+    let dir = TempDir::new("assurance-unsafe-example");
+    let report = report_for(
+        &dir,
+        MANIFEST,
+        &[
+            ("src/lib.rs", ""),
+            (
+                "examples/e.rs",
+                "fn main() { unsafe { std::hint::unreachable_unchecked() } }\n",
+            ),
+        ],
+    );
+
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.id == "unsafe-policy")
+        .unwrap();
+    assert_eq!(check.status, CheckStatus::Missing);
+    assert!(
+        check
+            .next_step
+            .as_deref()
+            .unwrap()
+            .contains("#![forbid(unsafe_code)]")
+    );
+}

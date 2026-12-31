@@ -80,7 +80,7 @@ cargo judge assurance run --only mutation-testing --mutants-file src/parser.rs
 | Check | Command | Runs when |
 | --- | --- | --- |
 | `dependency-policy` | `cargo deny check`, without `deny.toml` `cargo audit` | the tool is installed |
-| `model-checking` | `cargo kani` for the crates with a harness | there is a harness and `cargo kani setup` was run |
+| `model-checking` | `cargo kani` for each crate with a harness, with the features its binaries require | there is a harness and `cargo kani setup` was run |
 | `fuzzing` | `cargo fuzz run` per target, `--fuzz-seconds` each (default 60) | there is a fuzz target and a nightly toolchain |
 | `mutation-testing` | `cargo mutants` for files with functions that delete files, or the `--mutants-file` globs | it is named with `--only` or `--mutants-file`, and cargo-mutants is installed |
 

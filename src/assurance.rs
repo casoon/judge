@@ -188,7 +188,7 @@ pub struct AssuranceReport {
     pub analysis_errors: Vec<String>,
     /// For [`crate::assurance_run`], which decides from these what to start.
     #[serde(skip)]
-    pub(crate) crates_with_harnesses: BTreeSet<String>,
+    pub(crate) crates_with_harnesses: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     pub(crate) harness_names: BTreeSet<String>,
     #[serde(skip)]
@@ -252,7 +252,7 @@ struct Scan {
     candidates: Vec<Candidate>,
     not_listed: NotListed,
     kani_harnesses: usize,
-    crates_with_harnesses: BTreeSet<String>,
+    crates_with_harnesses: BTreeMap<String, Vec<String>>,
     harness_names: BTreeSet<String>,
     /// Functions with a `kani::requires`/`ensures` clause: name → location.
     kani_contracts: BTreeMap<String, String>,
@@ -261,6 +261,9 @@ struct Scan {
     named_in_property_test: BTreeSet<String>,
     named_in_fuzz_target: BTreeSet<String>,
     crates_with_unsafe: BTreeSet<String>,
+    /// Only in `tests`, `benches`, `examples` or `build.rs`: crates of their
+    /// own, which `#![forbid(unsafe_code)]` in the library does not reach.
+    crates_with_unsafe_elsewhere: BTreeSet<String>,
     crates_forbidding_unsafe: BTreeSet<String>,
     errors: Vec<String>,
 }
@@ -329,8 +332,27 @@ fn last_segment(path: &str) -> &str {
 
 // -- source scan --------------------------------------------------------------
 
+/// The features the binaries of a crate require. Kani builds every binary and
+/// stops when one of these is off.
+fn features_binaries_need(krate: &CrateInfo) -> Vec<String> {
+    let manifest = std::fs::read_to_string(&krate.manifest_path)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok());
+    let features: BTreeSet<String> = manifest
+        .as_ref()
+        .and_then(|manifest| manifest.get("bin")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|bin| bin.get("required-features")?.as_array())
+        .flatten()
+        .filter_map(|feature| feature.as_str().map(str::to_string))
+        .collect();
+    features.into_iter().collect()
+}
+
 fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
-    let roots: Vec<&Path> = krate
+    // A set: `crate-type = ["cdylib", "rlib"]` lists the same root twice.
+    let roots: BTreeSet<&Path> = krate
         .entry_points
         .iter()
         .filter(|entry| matches!(entry.kind, EntryPointKind::Lib | EntryPointKind::Bin))
@@ -356,19 +378,23 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
                 continue;
             }
         };
-        if roots.contains(&file.path.as_path()) && forbids_unsafe(&parsed.ast.attrs) {
+        if roots.contains(file.path.as_path()) && forbids_unsafe(&parsed.ast.attrs) {
             forbidding_roots += 1;
         }
+        let is_own_crate = ["tests", "benches", "examples", "build.rs"]
+            .iter()
+            .any(|path| file.path.starts_with(krate.root.join(path)));
         if contains_ident(parsed.ast.to_token_stream(), "unsafe") {
-            scan.crates_with_unsafe.insert(krate.name.clone());
+            if is_own_crate {
+                &mut scan.crates_with_unsafe_elsewhere
+            } else {
+                &mut scan.crates_with_unsafe
+            }
+            .insert(krate.name.clone());
         }
         PropertyTests(&mut scan.named_in_property_test).visit_file(&parsed.ast);
-        let is_library_code = file.kind.is_locally_reportable()
-            && !test_files.contains(&file.path)
-            && !["tests", "benches", "examples"]
-                .iter()
-                .any(|dir| file.path.starts_with(krate.root.join(dir)))
-            && file.path != krate.root.join("build.rs");
+        let is_library_code =
+            file.kind.is_locally_reportable() && !test_files.contains(&file.path) && !is_own_crate;
         walk_functions(&parsed.ast, |site| {
             scan_kani(&site, &shown, scan);
             if is_library_code && !site.is_test_context {
@@ -377,7 +403,8 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
         });
     }
     if scan.kani_harnesses > harnesses_before {
-        scan.crates_with_harnesses.insert(krate.name.clone());
+        scan.crates_with_harnesses
+            .insert(krate.name.clone(), features_binaries_need(krate));
     }
     if !roots.is_empty() && forbidding_roots == roots.len() {
         scan.crates_forbidding_unsafe.insert(krate.name.clone());
@@ -1038,6 +1065,15 @@ fn unsafe_check(
     } else {
         CheckStatus::Partial
     };
+    // The lint table also covers tests and examples, the attribute does not.
+    let suggestion = if open
+        .iter()
+        .any(|name| scan.crates_with_unsafe_elsewhere.contains(*name))
+    {
+        "add #![forbid(unsafe_code)] to the library and binary roots; the unsafe code in tests, examples or build.rs stays possible"
+    } else {
+        "set unsafe_code = \"forbid\" under [workspace.lints.rust]"
+    };
     gap(
         ID,
         status,
@@ -1045,7 +1081,7 @@ fn unsafe_check(
             "no unsafe code in {}, but nothing rules it out{suffix}",
             list(&open)
         ),
-        "set unsafe_code = \"forbid\" under [workspace.lints.rust]",
+        suggestion,
     )
 }
 

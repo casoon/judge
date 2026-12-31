@@ -86,7 +86,7 @@ fn a_workspace_runs_what_it_is_set_up_for() {
             ("fuzzing", fuzz("two")),
             (
                 "mutation-testing",
-                r"cargo mutants --workspace --output .judge --file src/lib.rs --exclude-re '\bproofs::p\b'".to_string()
+                r"cargo mutants --workspace --output .judge --file src/lib.rs --exclude-re '\b(proofs::p)\b'".to_string()
             ),
         ]
     );
@@ -138,6 +138,32 @@ fn nothing_runs_that_is_not_installed() {
     );
     assert!(runs[0].1.contains("cargo-deny is not installed"));
     assert!(runs[1].1.contains("cargo-kani is not installed"));
+}
+
+/// Kani builds the binaries too and stops at one whose features are off.
+#[test]
+fn kani_gets_the_features_the_binaries_require() {
+    let manifest = format!(
+        "{MANIFEST}[features]\ncli = []\n[[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\nrequired-features = [\"cli\"]\n"
+    );
+    let runs = planned(
+        "assurance-run-features",
+        &[
+            ("src/lib.rs", HARNESS),
+            ("src/tool.rs", "fn main() {}\n"),
+            ("Cargo.toml", &manifest),
+        ],
+        &everything(),
+        &RunOptions {
+            only: vec![MODEL_CHECKING.to_string()],
+            ..options()
+        },
+    );
+
+    assert_eq!(
+        runs[0].1,
+        "cargo kani --output-format terse -p app --features cli"
+    );
 }
 
 /// Kani downloads its verifier when it is started without one.
