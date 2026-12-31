@@ -227,7 +227,7 @@ const latestRelease = config.changelog
       '**A first harness for free:** `assurance --harness` prints a Kani proof to start from.',
       '**Keep what you proved:** `[assurance]` in `judge.toml` names functions that must keep their proof; without it the exit code is 1.',
     ]}
-    note="judge uses it on itself: Kani proves that the dates in its report headers are well-formed for every day until the end of 9999."
+    note="judge uses it on itself: Kani proves that the dates in its report headers are right for every day from 1970 until the end of 9999."
     links={[
       { label: 'Assurance guide', href: url('docs/guides/assurance/') },
       { label: 'The full report', href: url('showcase/assurance/') },

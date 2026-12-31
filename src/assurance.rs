@@ -1009,7 +1009,7 @@ fn lints_check(
             ID,
             CheckStatus::Partial,
             format!("[workspace.lints] is not inherited by {}", list(&without)),
-            "add [lints] workspace = true to these crates; Cargo does not warn about it",
+            "add [lints] workspace = true to these crates; Cargo at most warns about it, since 1.100",
         );
     }
     let status = if without.len() == manifests.len() {

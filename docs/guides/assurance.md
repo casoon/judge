@@ -24,7 +24,7 @@ A fourth step, the `[assurance]` table in `judge.toml`, makes sure the result is
 | Check | In place when |
 | --- | --- |
 | `pinned-toolchain` | `rust-toolchain.toml` names a version. `stable` counts as partial, because it moves. |
-| `lint-policy` | Every crate sets lints; declaring `unexpected_cfgs` alone does not count. A member that does not inherit `[workspace.lints]` is named; Cargo does not warn about it. |
+| `lint-policy` | Every crate sets lints; declaring `unexpected_cfgs` alone does not count. A member that does not inherit `[workspace.lints]` is named. Cargo warns about it since 1.100, but the build stays green, and there is no warning for an empty `[lints]` table or a `rust-version` below 1.79. |
 | `unsafe-policy` | Every crate without `unsafe` code forbids or denies it, through lints or `#![forbid(unsafe_code)]`. |
 | `release-overflow-checks` | The effective release profile sets `overflow-checks = true`. Only for workspaces that build binaries. |
 | `dependency-policy` | There is a cargo-deny or cargo-audit configuration, or a workflow names one of them or `osv-scanner`. |
@@ -66,7 +66,7 @@ tries inputs no caller passes, such as an offset beyond the slice. Replace it wi
 that builds heap data the harness carries a warning, because Kani may run out of memory.
 
 judge uses this itself: a harness in `src/main.rs` proves that the calendar dates in report headers
-are well-formed for every day until the end of 9999.
+are right for every day from 1970 until the end of 9999.
 
 ## Run the tools
 
