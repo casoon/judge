@@ -10,7 +10,7 @@
 //! against a crate that ships in production. That split is this module's
 //! entire value-add over just running `cargo audit` directly.
 //!
-//! judge never runs `cargo-audit` (or `cargo-deny`) itself — same
+//! this command never runs `cargo-audit` (or `cargo-deny`) itself — same
 //! established precedent as [`crate::advisory::coverage`]'s LCOV import: only an
 //! already-generated report is read, via `cargo judge deps --audit-json
 //! PATH` (see `run_deps` in `src/main.rs`). Generate one with e.g. `cargo

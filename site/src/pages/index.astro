@@ -36,6 +36,14 @@ const lines = (file: string, from: number, to: number) =>
   fixture(file).split('\n').slice(from - 1, to).join('\n');
 const cloneFamily = lines('dupes.txt', 18, 22);
 const hotspots = lines('health.txt', 3, 9);
+const assuranceReport = fixture('assurance.txt').split('\n');
+const candidatesAt = assuranceReport.findIndex((line) => line.startsWith('candidates:'));
+const assurance = [
+  assuranceReport[0],
+  '  …',
+  ...assuranceReport.slice(candidatesAt, candidatesAt + 7),
+  '  …',
+].join('\n');
 const ruleCard = `${lines('explain-rule.txt', 1, 3)}\n  …\n${lines('explain-rule.txt', 7, 10)}`;
 
 // Skip "Unreleased": it has no version to show as "New in v…" yet.
@@ -209,6 +217,25 @@ const latestRelease = config.changelog
     <CodeBlock code={ruleCard} title="cargo judge explain-rule swallowed-result" copy={false} />
   </Split>
 
+  <Split
+    index="05"
+    eyebrow="Beyond tests"
+    title="Tests show examples. A proof covers every input."
+    lead="Rust rules out memory errors, but not a sum that overflows, a parser that panics on odd input or a safeguard no test would miss. Kani, fuzzing and mutation testing find those. judge shows which of them your workspace lacks and which function to start with, and runs the ones you have installed."
+    points={[
+      '**The function picks the technique:** integers go to a proof, parsers to fuzzing, functions that delete files to mutation testing.',
+      '**A first harness for free:** `assurance --harness` prints a Kani proof to start from.',
+      '**Keep what you proved:** `[assurance]` in `judge.toml` names functions that must keep their proof; without it the exit code is 1.',
+    ]}
+    note="judge uses it on itself: Kani proves that the dates in its report headers are well-formed for every day until the end of 9999."
+    links={[
+      { label: 'Assurance guide', href: url('docs/guides/assurance/') },
+      { label: 'The full report', href: url('showcase/assurance/') },
+    ]}
+  >
+    <CodeBlock code={assurance} title="cargo judge assurance" copy={false} />
+  </Split>
+
   <UseCases
     title="What it gets used for"
     link={{ label: 'All use cases', href: url('use-cases/') }}
@@ -242,7 +269,7 @@ const latestRelease = config.changelog
       },
       {
         q: 'Does judge make network calls?',
-        a: 'Not by default. Dependency checks against crates.io, such as phantom or yanked dependencies, are opt-in via --check-crates-io, and judge never runs cargo-audit itself.',
+        a: 'Not by default. Dependency checks against crates.io, such as phantom or yanked dependencies, are opt-in via --check-crates-io. The one command that starts other tools, cargo judge assurance run, runs only what is installed, and those tools may fetch advisory databases or dependencies.',
       },
     ]}
   />

@@ -49,9 +49,11 @@ Pre-1.0 (v0.8.0): interfaces and rules may still change between minor versions; 
   it does not predict individual findings or reachability
 - `cargo judge health [--score]` — current-state complexity, syntax-level slop signals, and an optional health score (see below)
 - `cargo judge dupes --mode strict|mild|weak|semantic [--include-tests]` — duplicated token spans grouped into clone families; test-only code is opt-in
-- `cargo judge deps [--check-crates-io] [--check-rustc-lints] [--audit-json PATH] [--why CRATE]` — dependency-kind hygiene plus local name-collision checks; the crates.io lookups (`phantom-crate`, `phantom-version`, `fresh-low-reputation-dep`, `yanked-dependency`, `dep-single-maintainer`) are opt-in because judge makes no network calls otherwise; `--audit-json` cross-references an already-generated `cargo audit --json` report against the resolved dependency graph (`known-vulnerability`) — judge never runs `cargo-audit` itself; `--why CRATE` shows one dependency's source usages, enabled features, dependency kind, and resolved graph paths instead of running the hygiene checks
+- `cargo judge deps [--check-crates-io] [--check-rustc-lints] [--audit-json PATH] [--why CRATE]` — dependency-kind hygiene plus local name-collision checks; the crates.io lookups (`phantom-crate`, `phantom-version`, `fresh-low-reputation-dep`, `yanked-dependency`, `dep-single-maintainer`) are opt-in because judge makes no network calls otherwise; `--audit-json` cross-references an already-generated `cargo audit --json` report against the resolved dependency graph (`known-vulnerability`) — this command never runs `cargo-audit` itself; `--why CRATE` shows one dependency's source usages, enabled features, dependency kind, and resolved graph paths instead of running the hygiene checks
 - `cargo judge api` — focused public API surface analysis (the existing `api-surface` name remains available during migration); with `--features deep`, `internal_crates` in `judge.toml` adds a check for internal types in public signatures (see [Crate boundaries](docs/guides/boundaries.md#internal-crates-in-public-signatures))
 - `cargo judge boundaries` — opt-in crate boundaries from `judge.toml`, plus dependency cycles; `--graph dot|mermaid` prints the crate dependency graph itself instead of checking rules
+- `cargo judge assurance` — which correctness checks a workspace has (toolchain, lints, `unsafe` policy, overflow checks, dependency policy, mutation testing, property tests, fuzzing, Kani), which are missing, and which functions would gain most; `--harness ITEM` prints a [Kani](https://model-checking.github.io/kani/) harness for one of them
+- `cargo judge assurance run` — runs the installed ones of these tools (cargo-deny or cargo-audit, Kani, cargo-fuzz, cargo-mutants) and sums up the results; the only command that starts them, and it installs nothing (see [Assurance](#assurance))
 - `cargo judge errors`, `tests`, `unsafe`, `slop` — focused current-state projections with concrete locations and stated Fast-Tier limits
 - `cargo judge refactor [PATH]` — deterministic, evidence-backed refactoring review queue; `--format json` includes a ranked `next_actions` summary (top 10, derived from the same candidate ranking) alongside the full candidate list; it never invents a patch
 - `cargo judge module-graph` — `unlinked-file` and `orphan-module` findings from each crate's real `mod` tree
@@ -81,6 +83,26 @@ Honest limits:
 - The score is a configurable trend index, not an objective quality ranking. The delta against a baseline is the message, not the absolute number.
 - A trend is only shown with `--baseline PATH`, and only when the baseline was produced with the same score formula version and the same crate profiles. Anything else is explicitly reported as not comparable instead of showing a false delta.
 - When there is no basis to compute a score (e.g. no authored lines of code), the score is reported as unavailable and judge exits with code 2 — never a fake perfect score.
+
+## Assurance
+
+The compiler rules out memory errors in safe code. Whether a sum overflows, a parser survives any input or a test would notice a broken safeguard needs other tools. `cargo judge assurance` leads there in small steps:
+
+```bash
+cargo judge assurance                 # what is there, what is missing, where to start
+cargo judge assurance --harness ITEM  # a Kani harness for one function
+cargo judge assurance run             # run the tools that are installed, except mutation testing
+```
+
+judge picks the technique from the function itself: integers and fixed arrays go to a proof with Kani, parsers to fuzzing, functions that delete files to mutation testing. `[assurance]` in `judge.toml` then states which functions must keep their proof or test, and `cargo judge assurance` exits with 1 when one is gone:
+
+```toml
+[assurance]
+checks = ["dependency-policy", "unsafe-policy"]
+kani = ["civil_date_from_days"]
+```
+
+`assurance run` builds and runs workspace code, and the tools may use the network. Mutation testing can delete real files when a test touches them, so it starts only with `--only mutation-testing` or `--mutants-file`. Every other default command only reads. Details and limits: [Assurance guide](docs/guides/assurance.md).
 
 ## Deep Tier (`--features deep`)
 
@@ -141,6 +163,8 @@ cargo judge impact src/lib.rs  # direct analysis and Cargo-target context
 cargo judge --progress judge-progress.jsonl  # live, versioned JSONL phases
 cargo judge dupes --mode mild  # production duplicate spans (test code: --include-tests)
 cargo judge deps --format json # dependency findings as JSON
+cargo judge assurance          # correctness checks: present, missing, where to start
+cargo judge assurance run --dry-run  # the verifier, fuzzer and test commands that would run
 cargo judge deps --why syn      # one dependency's usages, features, kind, and graph paths
 cargo judge health --score     # health score, 0-100 + letter grade
 cargo judge --save-baseline    # save .judge/baseline.json

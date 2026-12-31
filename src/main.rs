@@ -2,7 +2,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use judge::finding::{Finding, Report};
 use judge::rules::duplication::DupeMode;
 use serde::Serialize;
@@ -18,6 +18,7 @@ use commands::analysis_commands::{
     run_api_surface, run_boundaries, run_coverage, run_deps, run_dupes, run_errors,
     run_module_graph, run_slop, run_tests, run_unsafe,
 };
+use commands::assurance_command::run_assurance;
 use commands::baseline_output::{
     BaselineInput, BaselineOptions, BaselineRequest, analysis_errors, append_analysis_errors,
     handle_baseline_with_trend, print_pattern_delta_tty, write_json,
@@ -153,7 +154,7 @@ struct DepsOptions {
     check_rustc_lints: bool,
     /// Opt-in: cross-reference an already-generated `cargo audit --json`
     /// report against the resolved dependency graph (`known-vulnerability`).
-    /// judge never runs `cargo-audit` itself — generate the report with
+    /// This command never runs `cargo-audit` itself — generate the report with
     /// `cargo audit --json > PATH` first (see `judge::advisory::advisories` module
     /// docs).
     #[arg(long, value_name = "PATH")]
@@ -219,7 +220,7 @@ struct CoverageOptions {
     lcov: PathBuf,
     /// Opt-in: also import an externally generated `cargo-mutants`
     /// `outcomes.json` report and flag `mutation-survivor` findings (see
-    /// `judge::advisory::mutants` module docs). judge never runs `cargo-mutants`
+    /// `judge::advisory::mutants` module docs). This command never runs `cargo-mutants`
     /// itself — generate the report with `cargo mutants` first (writes
     /// `mutants.out/outcomes.json`), then pass that path here.
     #[arg(long, value_name = "PATH")]
@@ -373,6 +374,55 @@ struct ImpactOptions {
 
 #[derive(Debug, Args)]
 struct InspectOptions {
+    /// Output format.
+    #[arg(long, value_enum, default_value = "tty")]
+    format: OutputFormat,
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+struct AssuranceOptions {
+    #[command(subcommand)]
+    action: Option<AssuranceAction>,
+    /// Output format.
+    #[arg(long, value_enum, default_value = "tty")]
+    format: OutputFormat,
+    /// Print a Kani harness for one candidate to stdout instead of the report.
+    #[arg(long, value_name = "ITEM", conflicts_with = "format")]
+    harness: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum AssuranceAction {
+    /// Run the installed tools the workspace is set up for: cargo-deny or
+    /// cargo-audit, Kani, cargo-fuzz, cargo-mutants. Installs nothing. Unlike
+    /// every other command, this builds and runs workspace code, and the
+    /// tools may use the network.
+    Run(AssuranceRunOptions),
+}
+
+#[derive(Debug, Args)]
+struct AssuranceRunOptions {
+    /// Run these checks only (comma-separated). A check named here that cannot
+    /// run is an error instead of being skipped.
+    #[arg(
+        long,
+        value_name = "CHECK",
+        value_delimiter = ',',
+        value_parser = clap::builder::PossibleValuesParser::new(judge::assurance_run::RUNNABLE_CHECKS)
+    )]
+    only: Vec<String>,
+    /// Files for mutation testing, as globs relative to the workspace root.
+    /// Mutation testing runs only with this option or when --only names it;
+    /// the default is then the files with functions that delete files.
+    #[arg(long, value_name = "GLOB")]
+    mutants_file: Vec<String>,
+    /// Seconds per fuzz target.
+    #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
+    fuzz_seconds: u32,
+    /// Show the commands without running them.
+    #[arg(long)]
+    dry_run: bool,
     /// Output format.
     #[arg(long, value_enum, default_value = "tty")]
     format: OutputFormat,
@@ -1034,6 +1084,30 @@ fn civil_date_from_days(days_since_unix_epoch: i64) -> (i64, i64, i64) {
         month_prime - 9
     };
     (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+#[cfg(kani)]
+mod civil_date_proofs {
+    use super::civil_date_from_days;
+
+    /// Every day from 1970-01-01 to 9999-12-30 maps to a month from 1 to 12 and
+    /// a day from 1 to 31, and the following day continues it: the next day of
+    /// the month, the first of the next month or New Year's Day.
+    #[kani::proof]
+    fn every_day_until_9999_is_a_valid_date() {
+        let days: i64 = kani::any_where(|days| (0..2_932_896).contains(days));
+        let (year, month, day) = civil_date_from_days(days);
+        assert!((1970..=9999).contains(&year));
+        assert!((1..=12).contains(&month));
+        assert!((1..=31).contains(&day));
+
+        let next = civil_date_from_days(days + 1);
+        assert!(
+            next == (year, month, day + 1)
+                || (day >= 28 && next == (year, month + 1, 1))
+                || next == (year + 1, 1, 1) && (month, day) == (12, 31)
+        );
+    }
 }
 
 fn json_artifact_description(command: &str) -> &'static str {

@@ -23,6 +23,7 @@ clean() {
 "$bin" dupes | clean > "$out/dupes.txt"
 "$bin" refactor | clean > "$out/refactor.txt"
 "$bin" map | clean > "$out/map.txt"
+"$bin" assurance | clean > "$out/assurance.txt"
 "$bin" explain-rule swallowed-result | clean > "$out/explain-rule.txt"
 "$bin" --format markdown --output "$out/summary.md" > /dev/null
 

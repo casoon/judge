@@ -20,6 +20,10 @@ name = "judge"
 name = "cargo-judge"
 path = "src/main.rs"
 
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
 [features]
 default = []
 deep = [

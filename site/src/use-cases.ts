@@ -2,7 +2,7 @@ import { url } from '@casoon/pages-theme/url';
 import type { UseCase, UseCasesPage } from '@casoon/pages-theme/use-cases';
 
 export const lead: UseCasesPage['lead'] =
-  'Five jobs judge gets used for. Each one names the commands and where to read on.';
+  'Six jobs judge gets used for. Each one names the commands and where to read on.';
 
 export const useCases: UseCase[] = [
   {
@@ -77,6 +77,38 @@ cargo judge compare .judge/baseline.json`,
       { term: 'Starter file', value: '`cargo judge init`' },
     ],
     links: [{ label: 'Rule levels', href: url('docs/reference/rules/#rule-levels') }],
+  },
+  {
+    slug: 'assurance',
+    eyebrow: 'Kani · Fuzzing · Mutation testing',
+    title: 'Move a project from “tested” to “proved”, step by step',
+    body: 'judge shows which correctness tools a workspace uses and which it lacks, picks the functions where the next one pays off, and prints the first Kani harness. What you have proved can be made a requirement, so neither a colleague nor a coding agent removes it unnoticed.',
+    tags: ['Correctness', 'Kani', 'CI'],
+    steps: [
+      'See what is missing and which functions to start with.',
+      'Print a Kani harness for one of them, paste it and add what the result has to satisfy.',
+      'Run the tools that are installed. judge installs nothing.',
+      'Name the function under `[assurance]` in `judge.toml`; from then on CI fails when its proof is gone.',
+    ],
+    code: {
+      title: 'Terminal',
+      label: 'sh',
+      lang: 'sh',
+      code: `cargo judge assurance
+cargo judge assurance --harness civil_date_from_days
+cargo judge assurance run --only model-checking
+# judge.toml: [assurance] kani = ["civil_date_from_days"]`,
+      marks: [
+        { line: 1, n: 1 },
+        { line: 2, n: 2 },
+        { line: 3, n: 3 },
+        { line: 4, n: 4 },
+      ],
+    },
+    links: [
+      { label: 'Assurance guide', href: url('docs/guides/assurance/') },
+      { label: 'judge on its own tree', href: url('showcase/assurance/') },
+    ],
   },
   {
     slug: 'release-profile',

@@ -6,6 +6,12 @@ versions were published on crates.io.
 
 ## [Unreleased]
 
+### Added
+
+- **assurance:** `cargo judge assurance` shows which correctness checks a workspace has (toolchain, lints, `unsafe` policy, overflow checks, dependency policy, mutation testing, property tests, fuzzing, Kani), which are missing, and which functions would gain most; `--harness ITEM` prints a Kani harness. Also available through judge-mcp `review`. Details: [Assurance](https://casoon.github.io/judge/docs/guides/assurance/).
+- **assurance:** `cargo judge assurance run` runs cargo-deny or cargo-audit, Kani, cargo-fuzz and cargo-mutants where they are installed and set up, and sums up the results. It is the only command that starts these tools; mutation testing runs only when named, because changed code can delete real files. Details: [Run the tools](https://casoon.github.io/judge/docs/guides/assurance/#run-the-tools).
+- **assurance:** `[assurance]` in `judge.toml` names checks and functions that must keep their proof or test; `cargo judge assurance` exits with 1 when one is gone. Details: [Require a proof or test](https://casoon.github.io/judge/docs/guides/assurance/#require-a-proof-or-test).
+
 ### Changed
 
 - **Contributors:** the crate is published to crates.io from a tag workflow (`release-crates.yml`) through Trusted Publishing, after approval in the `crates-io` environment.
