@@ -692,6 +692,8 @@ fn function_leads(site: &FunctionSite<'_>, is_exported: bool) -> BTreeMap<LeadKi
     let mut scan = LeadScan {
         name: site.sig.ident.to_string(),
         is_method: site.sig.receiver().is_some(),
+        returns_float: matches!(&site.sig.output, syn::ReturnType::Type(_, ty)
+            if FLOAT_TYPES.iter().any(|float| compact(ty).contains(float))),
         text_params,
         ..LeadScan::default()
     };
@@ -754,6 +756,8 @@ fn binding_name(pat: &syn::Pat) -> String {
 struct LeadScan {
     name: String,
     is_method: bool,
+    /// The signature returns a float, which gives `text.parse().ok()` its type.
+    returns_float: bool,
     /// Parameters of the function and its closures that hold text.
     text_params: BTreeSet<String>,
     found: BTreeMap<LeadKind, usize>,
@@ -872,7 +876,10 @@ impl<'ast> Visit<'ast> for LeadScan {
         let span = call.method.span();
         match call.method.to_string().as_str() {
             "unwrap" | "expect" => self.can_panic(span),
-            "parse" if FLOAT_TYPES.contains(&type_arguments(call).as_str()) => {
+            "parse"
+                if FLOAT_TYPES.contains(&type_arguments(call).as_str())
+                    || (self.returns_float && call.turbofish.is_none()) =>
+            {
                 self.lead(LeadKind::FloatParse, span);
             }
             "to_lowercase" | "to_uppercase" if call.args.is_empty() => {

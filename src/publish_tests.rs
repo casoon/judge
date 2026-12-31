@@ -269,6 +269,7 @@ fn floats_from_text_need_a_finite_check() {
         "fn f(s: &str) -> Option<f64> { s.parse::<f64>().ok() }",
         "fn f(s: &str) -> Option<f32> { let x: f32 = s.parse().ok()?; Some(x) }",
         "fn f(s: &str) { f64::from_str(s); }",
+        "fn f(s: &str) -> Option<f64> { match s { \"INF\" => None, _ => s.parse().ok() } }",
     ] {
         assert_eq!(leads(open), [LeadKind::FloatParse], "{open}");
     }

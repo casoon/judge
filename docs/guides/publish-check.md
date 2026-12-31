@@ -63,5 +63,5 @@ finding, and they do not affect the exit code. The terminal shows three per kind
 
 judge does not ask crates.io. Whether the name is free, how the crate ranks for a search term and what
 comparable crates offer is outside its view, and so is the quality of a README. An indirect recursion
-over several functions is not found, and a lead disappears as soon as the function names a guard such
+over several functions is not found, nor is a float whose type comes from a struct field, and a lead disappears as soon as the function names a guard such
 as `is_finite` or `depth`, whether or not the guard is right.

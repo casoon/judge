@@ -929,7 +929,7 @@ fn add_json_header(
             .map_or(0, Vec::len)
     };
     let findings = array_len("findings");
-    let candidates = array_len("candidates") + array_len("heuristics");
+    let candidates = array_len("candidates") + array_len("heuristics") + array_len("leads");
     let errors = array_len("errors") + array_len("analysis_errors");
     let blocking = matches!(result, Ok(CommandOutcome::FindingsFound));
     let (assessment, action_required, summary) = if errors > 0 {
