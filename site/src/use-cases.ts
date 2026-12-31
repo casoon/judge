@@ -2,7 +2,7 @@ import { url } from '@casoon/pages-theme/url';
 import type { UseCase, UseCasesPage } from '@casoon/pages-theme/use-cases';
 
 export const lead: UseCasesPage['lead'] =
-  'Six jobs judge gets used for. Each one names the commands and where to read on.';
+  'Seven real workflows judge is built for. Each one names the exact commands and where to read on.';
 
 export const useCases: UseCase[] = [
   {

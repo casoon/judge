@@ -1,27 +1,32 @@
 ---
 import { readFile } from 'node:fs/promises';
 import {
+  AnchorGrid,
   Badge,
   Badges,
   Button,
-  CallToAction,
   CodeBlock,
   Compare,
   Faq,
+  Features,
   FlowPanel,
   Hero,
   Install,
+  Quickstart,
   ReleaseHighlights,
   SectionIntro,
   Split,
   StatBand,
+  Terminal,
+  Tour,
+  Tradeoffs,
   UseCases,
 } from '@casoon/pages-theme/components';
 import Base from '@casoon/pages-theme/layouts/Base.astro';
-import config from 'virtual:casoon-pages/config';
-import { useCases } from 'virtual:casoon-pages/use-cases';
 import { parseChangelog } from '@casoon/pages-theme/lib/changelog';
 import { url } from '@casoon/pages-theme/url';
+import config from 'virtual:casoon-pages/config';
+import { useCases } from 'virtual:casoon-pages/use-cases';
 // Animated SVGs built with castwright from site/captures/judge*.terminal.yaml: excerpts of
 // examples/summary.ansi and examples/compare.txt (see site/captures/excerpt.sh). The narrow
 // scene has 53 columns, so the text stays readable on phones.
@@ -30,10 +35,14 @@ import judgeSvg from '../../captures/judge.svg?url';
 import Diagram from '../components/Diagram.astro';
 import { fixture } from '../showcase';
 
-// Excerpts of real judge 0.8.0 runs on its own source tree (examples/, see examples/capture.sh),
-// cut by line so they stay what judge printed ("…" marks skipped lines).
+// Excerpts of real judge runs on its own source tree (examples/, see examples/capture.sh),
+// cut by line so they stay exactly what judge printed ("…" marks skipped lines).
 const lines = (file: string, from: number, to: number) =>
   fixture(file).split('\n').slice(from - 1, to).join('\n');
+
+const summaryPreview = lines('summary.ansi', 1, 20);
+const refactorPreview = `${lines('refactor.txt', 1, 10)}\n  …`;
+const comparePreview = `${lines('compare.txt', 1, 4)}\n  …\n${lines('compare.txt', 15, 22)}\n  …`;
 const cloneFamily = lines('dupes.txt', 18, 22);
 const hotspots = lines('health.txt', 3, 9);
 const assuranceReport = fixture('assurance.txt').split('\n');
@@ -44,7 +53,30 @@ const assurance = [
   ...assuranceReport.slice(candidatesAt, candidatesAt + 7),
   '  …',
 ].join('\n');
+const publishCheck = `${lines('publish-check.txt', 1, 12)}\n  …`;
 const ruleCard = `${lines('explain-rule.txt', 1, 3)}\n  …\n${lines('explain-rule.txt', 7, 10)}`;
+
+const architectureSnippet = `# Enforce crate boundaries and export your workspace graph
+cargo judge boundaries --graph mermaid
+
+# Explain why any dependency is in your tree (usages, features, paths)
+cargo judge deps --why syn
+
+# Find unlinked files, orphan modules, and release-profile traps
+cargo judge module-graph
+cargo judge inspect`;
+
+const quickstartSnippet = `# 1. Install the Cargo subcommand
+cargo install cargo-judge
+
+# 2. Run a grouped triage report (no build required)
+cargo judge
+
+# 3. Accept today's state as your baseline
+cargo judge --save-baseline
+
+# 4. In CI: fail (exit 1) only on NEW evidence-backed findings
+cargo judge compare .judge/baseline.json`;
 
 // Skip "Unreleased": it has no version to show as "New in v…" yet.
 const latestRelease = config.changelog
@@ -57,9 +89,14 @@ const latestRelease = config.changelog
 <Base>
   <Hero
     title="Your refactoring compiles. What did it leave behind?"
-    lead="Moving code leaves residue the compiler never complains about: a function copied instead of moved, a public item nobody calls any more, one function that quietly took all the branches. judge reads your Rust workspace, shows each of these with its evidence, and tells CI whether the change made things worse."
+    lead="rustc checks memory safety and types; Clippy lints single items. Neither checks what happens across files and crates after a refactoring or an AI-agent rewrite. judge finds duplicated code, dead public APIs, complexity hotspots, missing Kani proofs, and crates.io release traps — offline, deterministically, and with CI baselines that only fail on what is new."
   >
-    <Install commands={[{ label: 'crates.io', command: 'cargo install cargo-judge' }]} />
+    <Install
+      commands={[
+        { label: 'crates.io', command: 'cargo install cargo-judge' },
+        { label: 'with Deep Tier', command: 'cargo install cargo-judge --features deep' },
+      ]}
+    />
     <Badges>
       <Badge>BUSL-1.1</Badge>
       <Badge>v{config.version}</Badge>
@@ -73,7 +110,7 @@ const latestRelease = config.changelog
         src={judgeSvg}
         width="578.4"
         height="440"
-        alt="Terminal, excerpts of two real judge 0.8.0 runs on its own source tree. cargo judge prints the start of the Judge summary: 743 evidence and 359 advisory findings, top rules duplicate-code (696), complexity-inflation (257), maintainability-index (44), integer-cast-risk (41) and panic-in-lib (29). cargo judge compare .judge/baseline.json then prints the count lines: verdict fail, unchanged 967, resolved 11, introduced 97, introduced advisory (no verdict effect) 38, severity changed 0. The full output of both runs is in the showcase."
+        alt="Terminal excerpts of real cargo judge runs on its own source tree: a grouped summary with evidence-backed and advisory finding counts and top rules, followed by cargo judge compare showing unchanged, resolved, and introduced findings with a CI verdict."
       />
     </picture>
   </Hero>
@@ -82,113 +119,235 @@ const latestRelease = config.changelog
     label="judge in numbers"
     items={[
       { value: '80', label: 'rules, each with a declared evidence class' },
-      { value: '51', label: 'of them can fail a verdict; 29 only advise' },
+      { value: '51 / 29', label: 'gating rules that can fail CI vs. advisory heuristics' },
       { value: '4', label: 'output formats: terminal, JSON, SARIF, Markdown' },
       { value: '0', label: 'network calls by default; crates.io checks are opt-in' },
+    ]}
+  />
+
+  <AnchorGrid
+    heading="What judge checks — at a glance"
+    items={[
+      {
+        label: 'Code health',
+        title: 'Clones & complexity',
+        body: 'Cross-file duplicate token spans, complexity hotspots, maintainability index, and a ranked refactoring queue.',
+        href: '#clones',
+      },
+      {
+        label: 'Deep Tier',
+        title: 'Dead public APIs',
+        body: 'rust-analyzer-backed workspace reachability to catch pub items nobody calls anymore — plus shortest live call paths.',
+        href: '#dead-code',
+      },
+      {
+        label: 'Architecture',
+        title: 'Boundaries, deps & profiles',
+        body: 'Crate boundary rules, cycle detection, Mermaid/DOT graphs, orphan modules, deps --why, and release-profile traps.',
+        href: '#architecture',
+      },
+      {
+        label: 'CI Gate',
+        title: 'Baselines without noise',
+        body: 'Snapshot today’s tree once; fail CI only when new evidence-backed regressions appear. Heuristics never block merges.',
+        href: '#ci-baselines',
+      },
+      {
+        label: 'Verification',
+        title: 'Assurance, Kani & fuzzing',
+        body: 'Audit 9 correctness safeguards, match functions to Kani/fuzzing/proptest/mutants, generate harnesses, and lock proofs.',
+        href: '#assurance',
+      },
+      {
+        label: 'crates.io',
+        title: 'Publish check & agent skill',
+        body: 'Catch registry blockers, missing README doctests, and subtle Rust bug leads before publishing — plus an audit skill.',
+        href: '#publish-check',
+      },
     ]}
   />
 
   <SectionIntro
     eyebrow="The problem"
     title="The build checks that it works. Nobody checks what it turned into."
-    lead="rustc and Clippy look at one item, one crate at a time. A refactoring changes the shape of a whole workspace: code moves between files, crates split, APIs shrink. What it leaves behind spans files and crates, so no build fails and the diff review sees only the lines that changed, not the state they produce. That is true whether a person or a coding agent did the moving."
+    lead="A refactoring or coding-agent rewrite changes the shape of a whole workspace: code moves between files, crates split, APIs shrink, and safeguards quietly disappear. What it leaves behind spans files and crates, so no build fails and a PR diff shows only changed lines — never the workspace state they produce."
   />
 
-  <Split
-    index="01"
-    eyebrow="Left behind"
-    title="Copied instead of moved."
-    lead="Under time pressure, a helper gets copied into the new module and the old one stays. Both compile, both get tests, and the next fix lands in only one of them. judge groups repeated token spans into clone families across files and crates, largest first."
-    note="Real output: judge on its own tree finds the same Error::source match in four error types, in four modules. The newest one came with 0.8.0."
-    links={[
-      { label: 'Duplicate code guide', href: url('docs/guides/duplicate-code/') },
-      { label: 'All clone families', href: url('showcase/clone-families/') },
+  <Tour
+    id="tour"
+    eyebrow="Walkthrough"
+    title="Four commands, from first scan to release"
+    lead="Every output below is a real run of `judge` on its own source tree. No build step required."
+    link={{ label: 'Browse all 10 real examples', href: url('showcase/') }}
+    steps={[
+      {
+        title: 'Triage the workspace',
+        body: '`cargo judge` groups all default findings by rule, separating evidence-backed issues from advisory heuristics.',
+      },
+      {
+        title: 'See where to refactor first',
+        body: '`cargo judge refactor` ranks files by the evidence pointing at them so you inspect the biggest hotspots first.',
+      },
+      {
+        title: 'Gate CI on new regressions only',
+        body: '`cargo judge compare` diffs against a saved baseline and exits 1 only when new gating findings appear.',
+      },
+      {
+        title: 'Audit before publishing to crates.io',
+        body: '`cargo judge publish-check` flags release blockers, crate-page gaps, and a reading list of subtle Rust bug patterns.',
+      },
     ]}
   >
-    <CodeBlock code={cloneFamily} title="cargo judge dupes" copy={false} />
-  </Split>
+    <Terminal slot="step-1" title="cargo judge --color always" ansi={summaryPreview} dots />
+    <CodeBlock slot="step-2" title="cargo judge refactor" code={refactorPreview} copy={false} />
+    <CodeBlock slot="step-3" title="cargo judge compare .judge/baseline.json" code={comparePreview} copy={false} />
+    <CodeBlock slot="step-4" title="cargo judge publish-check" code={publishCheck} copy={false} />
+  </Tour>
 
-  <Split
-    index="02"
-    reverse
-    eyebrow="Left behind"
-    title="Still public, no longer used."
-    lead="Split a crate and some `pub` items lose their last caller. The compiler stays silent, because public items count as used. The Deep Tier loads the workspace into rust-analyzer and reports a `pub` item with no reference from another workspace crate and no route from an entry point."
-    points={[
-      '**Evidence, not a verdict:** “no reference found within the examined view”, never a bare “unused”.',
-      '**Why is this still live?** `explain --why-live` prints the shortest route from `main`, a test or an FFI boundary.',
-      '**Generated callers count** with `--expand`, which runs proc macros and build scripts.',
-    ]}
-    links={[{ label: 'Deep Tier guide', href: url('docs/guides/deep-tier/') }]}
-  >
-    <FlowPanel
-      start={{ title: 'A pub item in the workspace', body: 'after the crate split' }}
-      paths={[
-        { label: 'Referenced', title: 'From another crate', body: 'A reference from another workspace crate keeps it live.' },
-        { label: 'Reachable', title: 'From an entry point', body: 'main, a test or an FFI boundary reaches it; why-live shows the route.' },
-        { label: 'Neither', title: 'unused-pub-workspace', body: 'Reported with the evidence and the limits of the analysis.' },
+  <div id="clones" class="anchor-target">
+    <Split
+      index="01"
+      eyebrow="Code health"
+      title="Copied instead of moved."
+      lead="Under time pressure, a helper gets copied into the new module and the old one stays. Both compile, both get tests, and the next fix lands in only one of them. judge groups repeated token spans into clone families across files and crates, largest first."
+      points={[
+        '**Four matching modes:** `strict`, `mild` (default), `weak`, and `semantic`.',
+        '**Production and tests stay separate** unless you opt in with `--include-tests`.',
+        '**Intentional duplicates** stay documented via `// judge-dupe-ignore: <reason>`.',
       ]}
-      result="Each edge of a route is classified as static, dynamic, macro, generated or unknown."
-    />
-  </Split>
+      note="Real output: judge on its own tree finds the same Error::source match in four error types across four modules."
+      links={[
+        { label: 'Duplicate code guide', href: url('docs/guides/duplicate-code/') },
+        { label: 'All clone families', href: url('showcase/clone-families/') },
+      ]}
+    >
+      <CodeBlock code={cloneFamily} title="cargo judge dupes" copy={false} />
+    </Split>
+  </div>
 
-  <Split
-    index="03"
-    eyebrow="Left behind"
-    title="One function took all the branches."
-    lead="Spreading logic across modules often concentrates the hard part in one place: the dispatcher that now handles every case. judge measures cyclomatic and cognitive complexity per function, tracks the maintainability index per file, and ranks files by the evidence that points at them."
-    note="These are judge’s own hotspots. A ranking says where to look first; judge never writes the patch."
-    links={[
-      { label: 'Refactoring queue', href: url('showcase/refactor-queue/') },
-      { label: 'Health score', href: url('showcase/health-score/') },
-    ]}
-  >
-    <CodeBlock code={hotspots} title="cargo judge health" copy={false} />
-  </Split>
+  <div id="dead-code" class="anchor-target">
+    <Split
+      index="02"
+      reverse
+      eyebrow="Deep Tier"
+      title="Still public, no longer used."
+      lead="Split a crate and some `pub` items lose their last caller. The compiler stays silent because public items count as used. The Deep Tier (`--features deep`) loads the workspace into rust-analyzer and reports `pub` items with no cross-crate reference and no route from an entry point."
+      points={[
+        '**Evidence, not a guess:** “no reference found within the examined view”, never a bare “unused”.',
+        '**Why is this still live?** `explain --why-live` prints the shortest route from `main`, a test, or an FFI boundary.',
+        '**Generated callers & feature matrices:** `--expand` runs proc macros and build scripts; `[feature_matrix]` checks shipped feature sets.',
+      ]}
+      links={[{ label: 'Deep Tier guide', href: url('docs/guides/deep-tier/') }]}
+    >
+      <FlowPanel
+        start={{ title: 'A pub item in the workspace', body: 'after a crate split or refactor' }}
+        paths={[
+          { label: 'Referenced', title: 'From another crate', body: 'A reference from another workspace crate keeps it live.' },
+          { label: 'Reachable', title: 'From an entry point', body: 'main, a test, or an FFI boundary reaches it; why-live shows the route.' },
+          { label: 'Neither', title: 'unused-pub-workspace', body: 'Reported with root-set size, searched crates, and stated analysis limits.' },
+        ]}
+        result="Each edge of a call route is classified as static, dynamic, macro, generated, or unknown."
+      />
+    </Split>
+  </div>
+
+  <div id="complexity" class="anchor-target">
+    <Split
+      index="03"
+      eyebrow="Hotspots"
+      title="One function took all the branches."
+      lead="Spreading logic across modules often concentrates the hard part in one place: the dispatcher that now handles every case. judge measures cyclomatic and cognitive complexity per function, tracks the maintainability index per file, and builds a ranked refactoring queue."
+      points={[
+        '**Honest 0–100 trend score (`health --score`):** severity-weighted and normalized by authored LOC; never prints a fake delta across incompatible baselines.',
+        '**Prioritized queue (`refactor`):** ranks files by combined evidence — and never invents a patch.',
+        '**Untested hotspots (`coverage`):** import an existing `cargo-llvm-cov` LCOV report to spot complex functions without tests.',
+      ]}
+      note="These are judge’s own hotspots. A ranking tells you where to look first; changing the code stays with you."
+      links={[
+        { label: 'Refactoring queue', href: url('showcase/refactor-queue/') },
+        { label: 'Health score', href: url('showcase/health-score/') },
+      ]}
+    >
+      <CodeBlock code={hotspots} title="cargo judge health" copy={false} />
+    </Split>
+  </div>
+
+  <div id="architecture" class="anchor-target">
+    <Split
+      index="04"
+      reverse
+      eyebrow="Architecture & dependencies"
+      title="Boundaries, dependencies, and release-profile traps."
+      lead="Large workspaces drift silently: internal crates leak into public APIs, files detach from the `mod` tree, dependencies accumulate without clear owners, and debugging flags linger in `[profile.release]`."
+      points={[
+        '**Crate boundaries & graphs (`boundaries`):** enforce allowed/forbidden edges in `judge.toml`, catch cycles, or print `--graph mermaid|dot`.',
+        '**Dependency hygiene (`deps`):** explain any crate’s usages, features, and graph paths with `--why CRATE`; cross-reference `cargo audit --json`; opt into crates.io checks with `--check-crates-io`.',
+        '**Module tree & release profile (`module-graph`, `inspect`):** catch unlinked `.rs` files, orphan modules, and `panic = "abort"` conflicts with `catch_unwind`.',
+      ]}
+      links={[
+        { label: 'Crate boundaries guide', href: url('docs/guides/boundaries/') },
+        { label: 'All commands', href: url('docs/reference/commands/') },
+      ]}
+    >
+      <CodeBlock code={architectureSnippet} title="Workspace & dependency checks" lang="sh" />
+    </Split>
+  </div>
 
   <Compare
     title="What each tool sees"
-    lead="judge does not repeat what rustc and Clippy already report. It covers what only shows up across a whole workspace, and the question CI actually asks after a refactoring."
-    topicLabel="After a refactoring"
+    lead="judge does not repeat what rustc and Clippy already report. It covers what only shows up across a whole workspace, before a release, or in CI."
+    topicLabel="Check"
     columns={[{ title: 'rustc' }, { title: 'Clippy' }, { title: 'judge', badge: 'this project' }]}
     highlight={2}
     rows={[
       {
         topic: 'Type, borrow and lifetime errors',
-        cells: ['Yes, it will not build', 'No', 'No, left to the compiler'],
+        cells: ['Yes, refuses to build', 'No', 'Left to the compiler'],
       },
       {
         topic: 'Lints on a single item',
-        cells: ['Some, as warnings', 'Yes, hundreds of lints', 'No, left to Clippy'],
+        cells: ['Some, as warnings', 'Yes, hundreds of lints', 'Left to Clippy'],
       },
       {
-        topic: 'The same code in several files',
-        cells: ['No', 'No', 'Clone families across files and crates'],
+        topic: 'Duplicated code across files & crates',
+        cells: ['No', 'No', 'Clone families (`dupes`)'],
       },
       {
         topic: 'Public items no other crate uses',
-        cells: ['Not for a library’s `pub` items', 'No', '`unused-pub-workspace`, Deep Tier'],
+        cells: ['Not for library `pub` items', 'No', '`unused-pub-workspace` (Deep Tier)'],
       },
       {
-        topic: 'Did this change make it worse?',
-        cells: ['No', 'No', 'Baseline compare, exit code 1 on new evidence'],
+        topic: 'Crate boundaries, cycles & orphan modules',
+        cells: ['No', 'No', '`boundaries`, `module-graph`, `structure`'],
+      },
+      {
+        topic: 'Did this change make things worse?',
+        cells: ['No', 'No', 'Baseline `compare`, exit 1 on new evidence'],
+      },
+      {
+        topic: 'Missing Kani proofs, fuzzers & mutation tests',
+        cells: ['No', 'No', '`assurance`, `--harness`, `assurance run`'],
+      },
+      {
+        topic: 'crates.io blockers, README doctests & bug leads',
+        cells: ['No', 'No', '`publish-check` + bundled audit skill'],
       },
     ]}
   />
 
-  <section class="how" aria-labelledby="how-heading">
+  <section id="ci-baselines" class="how anchor-target" aria-labelledby="how-heading">
     <p class="eyebrow">In CI</p>
     <h2 id="how-heading">A verdict that only fails on what is new</h2>
     <div class="text">
       <p>
         Run judge once on a tree you accept and save its findings as a baseline. On every later
-        tree, <code>cargo judge compare</code> sorts the findings into unchanged, resolved and
-        introduced.
+        tree, <code>cargo judge compare</code> sorts findings into unchanged, resolved, and
+        introduced — without reading Git history.
       </p>
       <p>
         Only introduced findings that are backed by evidence and carry warning or failure severity
-        fail the verdict and the exit code. Heuristic findings are listed, but never block a
-        merge, so you can start on a codebase that is far from clean.
+        fail the verdict and return exit code 1. Heuristic findings are listed separately and never
+        block a merge, so you can adopt judge on a legacy codebase on day one.
       </p>
     </div>
     <Diagram name="baseline-verdict" format="svg" narrow={{ width: 380, height: 700 }} />
@@ -199,45 +358,107 @@ const latestRelease = config.changelog
   </section>
 
   <Split
-    index="04"
+    index="05"
     reverse
     eyebrow="Trust"
     title="Every finding says how sure it is."
-    lead="A tool that reports guesses as facts gets switched off. Each of judge’s 80 rules declares an evidence class, and that class decides how its findings are worded and whether they can fail a verdict."
+    lead="A tool that reports guesses as facts gets switched off. Each of judge’s 80 rules declares an evidence class, and that class decides how its findings are worded and whether they can fail a CI verdict."
     points={[
-      '**Derived facts and bounded results** can gate: a syntax or manifest fact, or a result within the examined view.',
-      '**Heuristics** are hints. They are listed separately and never change the exit code.',
-      '**Your call per rule:** `[rules.<id>] level` in `judge.toml` turns a rule off or changes its effect, and every report names the change.',
+      '**Derived facts and bounded results (51 rules)** can gate: a syntax or manifest fact, or a bounded workspace result.',
+      '**Heuristics (29 rules)** are hints. They are listed separately and never change the exit code.',
+      '**Transparent overrides:** `[rules.<id>] level` in `judge.toml` switches any rule to `off`, `advisory`, or `gating` — and every report header names the override.',
     ]}
     links={[
       { label: 'All 80 rules', href: url('docs/reference/rules/') },
-      { label: 'Rule levels', href: url('docs/reference/rules/#rule-levels') },
+      { label: 'Rule levels & suppressions', href: url('docs/reference/rules/#rule-levels') },
     ]}
   >
     <CodeBlock code={ruleCard} title="cargo judge explain-rule swallowed-result" copy={false} />
   </Split>
 
-  <Split
-    index="05"
-    eyebrow="Beyond tests"
-    title="Tests show examples. A proof covers every input."
-    lead="Rust rules out memory errors, but not a sum that overflows, a parser that panics on odd input or a safeguard no test would miss. Kani, fuzzing and mutation testing find those. judge shows which of them your workspace lacks and which function to start with, and runs the ones you have installed."
-    points={[
-      '**The function picks the technique:** integers go to a proof, parsers to fuzzing, functions that delete files to mutation testing.',
-      '**A first harness for free:** `assurance --harness` prints a Kani proof to start from.',
-      '**Keep what you proved:** `[assurance]` in `judge.toml` names functions that must keep their proof; without it the exit code is 1.',
+  <div id="assurance" class="anchor-target">
+    <Split
+      index="06"
+      eyebrow="Beyond tests"
+      title="Tests show examples. A proof covers every input."
+      lead="Rust rules out memory errors, not an integer sum that overflows in release mode, a parser that panics on hostile input, or a safeguard no test checks. `cargo judge assurance` audits 9 correctness safeguards, picks the functions where Kani, fuzzing, property tests, or mutation testing pay off first, and runs the tools you have installed."
+      points={[
+        '**The function picks the technique:** pure integer/array code → Kani proof; parsers → fuzzing; file deletions → mutation testing.',
+        '**A starter harness in one command:** `assurance --harness ITEM` prints a ready-to-paste Kani harness.',
+        '**Lock proofs in CI:** `[assurance]` in `judge.toml` names functions that must keep their proof; if a human or agent deletes it, CI exits with 1.',
+      ]}
+      note="judge uses this on itself: Kani proves that the calendar dates in its report headers are right for every day from 1970 until the end of 9999."
+      links={[
+        { label: 'Assurance guide', href: url('docs/guides/assurance/') },
+        { label: 'The full report', href: url('showcase/assurance/') },
+      ]}
+    >
+      <CodeBlock code={assurance} title="cargo judge assurance" copy={false} />
+    </Split>
+  </div>
+
+  <div id="publish-check" class="anchor-target">
+    <Split
+      index="07"
+      reverse
+      eyebrow="crates.io release"
+      title="See your crate the way a stranger — and crates.io — will."
+      lead="A crate that compiles can still be refused by crates.io, ship a broken README example, or panic on the first multi-byte string a user passes. `cargo judge publish-check` inspects every publishable crate offline, without compiling."
+      points={[
+        '**Blockers (`exit 1`):** missing description/license, invalid keywords or categories, unpublished path dependencies.',
+        '**Crate-page gaps:** README doctests, version-matched install snippets, `docs.rs` feature metadata, archive bloat, benchmarks, and MSRV.',
+        '**Defect-pattern reading list (`leads`):** flags multi-byte `str` slicing, unbounded recursion, `NaN`/`inf` float parsing, WASM panics, and silent limits — paired with `cargo judge skill install` so your coding agent can reproduce them.',
+      ]}
+      links={[
+        { label: 'Publish check guide', href: url('docs/guides/publish-check/') },
+        { label: 'Real publish-check output', href: url('showcase/publish-check/') },
+      ]}
+    >
+      <CodeBlock code={publishCheck} title="cargo judge publish-check" copy={false} />
+    </Split>
+  </div>
+
+  <Features
+    heading="Built for humans and coding agents"
+    layout="grid"
+    items={[
+      {
+        icon: 'TTY',
+        title: 'Compact triage & Markdown PR handoff',
+        body: 'Grouped terminal reports powered by `runemark`, plus `--format markdown` summaries ready for pull requests and PDF export via `--renderreport`.',
+      },
+      {
+        icon: 'JSON',
+        title: 'Versioned JSON & SARIF 2.1.0',
+        body: 'Every report writes a versioned JSON artifact with a triage `header` and `assessment`, or SARIF 2.1.0 for GitHub Code Scanning.',
+      },
+      {
+        icon: 'MCP',
+        title: 'Local MCP server (`judge-mcp`)',
+        body: 'A thin stdio MCP adapter that shells out to your local `cargo-judge` binary so coding agents can inspect hotspots, baselines, and rules directly.',
+      },
+      {
+        icon: 'SKILL',
+        title: 'Bundled `crate-publish-audit` skill',
+        body: 'Run `cargo judge skill install` to equip coding agents with workflows to reproduce `publish-check` leads and compare before/after rewrites.',
+      },
     ]}
-    note="judge uses it on itself: Kani proves that the dates in its report headers are right for every day from 1970 until the end of 9999."
-    links={[
-      { label: 'Assurance guide', href: url('docs/guides/assurance/') },
-      { label: 'The full report', href: url('showcase/assurance/') },
+  />
+
+  <Tradeoffs
+    eyebrow="Honest limits"
+    title="What judge deliberately does not do"
+    lead="Clear scope keeps reports fast, deterministic, and trustworthy."
+    items={[
+      '**No compiler or Clippy duplication:** anything `rustc` or Clippy already reports is out of scope.',
+      '**No automatic patches:** `refactor` and `fix-preview` rank candidates and describe migrations; editing code stays yours.',
+      '**No Git history or telemetry:** analyzes only the checked-out workspace, offline by default, with zero accounts or SaaS.',
+      '**No silent failures from heuristics:** advisory rules are always separated and never fail a CI verdict.',
     ]}
-  >
-    <CodeBlock code={assurance} title="cargo judge assurance" copy={false} />
-  </Split>
+  />
 
   <UseCases
-    title="What it gets used for"
+    title="Seven workflows judge is built for"
     link={{ label: 'All use cases', href: url('use-cases/') }}
     items={useCases.map((item) => ({
       title: item.title,
@@ -253,32 +474,43 @@ const latestRelease = config.changelog
     items={[
       {
         q: "What does judge check that Clippy and the compiler don't?",
-        a: 'Structural and cross-file concerns that only become visible across a workspace — duplicated code, complexity concentration, public API surface and dependency hygiene. Anything the compiler or Clippy already tells you, judge does not repeat.',
+        a: 'Workspace-wide and release-readiness concerns: cross-file duplicate code, dead public APIs across crates, complexity concentration, crate boundaries, dependency hygiene, correctness assurance (Kani/fuzzing/mutants), and crates.io publish checks. Anything rustc or Clippy already tells you, judge leaves to them.',
       },
       {
         q: 'Does judge look at Git history or who wrote the code?',
-        a: 'No. It analyzes only the current source tree, workspace structure and dependency graph, never commit history, authorship or telemetry, so human-written and agent-refactored code get the same findings.',
+        a: 'No. It analyzes only the checked-out source tree, Cargo metadata, and dependency graph — never commit history, authorship, or telemetry. Human-written and agent-refactored code get the exact same findings.',
       },
       {
-        q: 'Can I start on a codebase with hundreds of findings?',
-        a: 'Yes. Save a baseline from the current tree; cargo judge compare then fails only on new gating findings. Rules your team disagrees with can be switched off or demoted to advisory in judge.toml, and every report lists those overrides.',
+        q: 'Can I start on a legacy codebase with hundreds of findings?',
+        a: 'Yes. Save a baseline from your current tree with cargo judge --save-baseline; cargo judge compare then fails only on new gating findings. You can also set any rule to off, advisory, or gating in judge.toml, and every report header lists those overrides.',
       },
       {
         q: 'What is the Deep Tier, and do I need it?',
-        a: 'The default Fast Tier needs no build step. The Deep Tier, behind the deep Cargo feature, loads the workspace into rust-analyzer for dead-code and why-live analysis, at the cost of a noticeably longer build.',
+        a: 'The default Fast Tier needs no build step and powers almost every command. The Deep Tier (--features deep) loads the workspace into rust-analyzer for cross-crate dead-code, explain --why-live, and internal-type leak checks, at the cost of a slower first build.',
+      },
+      {
+        q: 'How does judge work with AI coding agents?',
+        a: 'Every command outputs versioned JSON with an explicit triage assessment. You can connect agents via the local judge-mcp stdio server, install the bundled crate-publish-audit skill with cargo judge skill install, and lock required Kani proofs in judge.toml so an agent cannot silently remove them.',
       },
       {
         q: 'Does judge make network calls?',
-        a: 'Not by default. Dependency checks against crates.io, such as phantom or yanked dependencies, are opt-in via --check-crates-io. The one command that starts other tools, cargo judge assurance run, runs only what is installed, and those tools may fetch advisory databases or dependencies.',
+        a: 'Not by default. crates.io dependency checks are opt-in via --features network and --check-crates-io. The only command that invokes external tools is cargo judge assurance run, which runs only tools you already installed.',
       },
     ]}
   />
 
-  <CallToAction
-    title="Your first report in a few minutes."
-    href={url('docs/getting-started/quickstart/')}
-    label="Read the quickstart"
-  />
+  <Quickstart
+    title="Your first report in 60 seconds"
+    lead="Install once, run from any Rust workspace root, and gate CI on new regressions only."
+    steps={[
+      'Install <code>cargo-judge</code> from crates.io (requires Rust 1.95+).',
+      'Run <code>cargo judge</code> for a compact, grouped triage report — no compilation needed.',
+      'Save today’s accepted state with <code>cargo judge --save-baseline</code>.',
+      'Add <code>cargo judge compare .judge/baseline.json</code> to CI to catch new regressions.',
+    ]}
+  >
+    <CodeBlock code={quickstartSnippet} title="Quickstart" lang="sh" />
+  </Quickstart>
 </Base>
 
 <style>
@@ -289,6 +521,9 @@ const latestRelease = config.changelog
     max-width: 720px;
     height: auto;
     margin: 0 auto;
+  }
+  .anchor-target {
+    scroll-margin-top: 84px;
   }
   .how {
     max-width: var(--max);

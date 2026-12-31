@@ -1,102 +1,124 @@
 # judge
 
-> Deterministic post-refactoring analysis for Rust workspaces.
+> Workspace-wide static analysis, CI baselines, correctness assurance, and `crates.io` publish checks for Rust.
 
-**Website and documentation:** [casoon.github.io/judge](https://casoon.github.io/judge/)
-
-## Overview
-
-`judge` analyzes the current Rust source tree, workspace structure, public APIs,
-and dependency graph. It turns repeatable post-refactoring checks into
-deterministic, evidence-backed findings. It is built as a Cargo subcommand
-(binary `cargo-judge`), runnable both as `cargo judge` and standalone as
-`cargo-judge`.
-
-The guiding rule: anything the compiler or Clippy already tells you, `judge`
-doesn't repeat. It covers structural and cross-file concerns that only become
-visible across a workspace.
-
-judge does not inspect authorship, commit history, telemetry, or code
-provenance. Its results apply equally to human-written, generated, and
-agent-refactored code.
-
-Human-readable TTY reports use [runemark](https://github.com/casoon/runemark)
-for consistent verdicts, evidence groups, source locations, color policy, and
-next steps. JSON, SARIF, and Markdown remain explicit machine or handoff
-contracts owned by judge.
-
-See [MIGRATION.md](MIGRATION.md) for breaking changes and CLI migration details.
+**Website & Docs:** [casoon.github.io/judge](https://casoon.github.io/judge/) ·
+**Live Examples:** [Showcase](https://casoon.github.io/judge/showcase/) ·
+**Rule Registry:** [All 80 Rules](docs/reference/rules.md) ·
+**Changelog:** [CHANGELOG.md](CHANGELOG.md)
 
 <p align="center">
   <img src=".github/readme/cargo-judge.svg" alt="cargo judge run on its own source tree: a summary with the evidence-backed and advisory finding counts, the top issue rules by count, the first findings with their source locations, and next steps." width="900">
 </p>
 
-## Status
+## Why judge?
 
-Pre-1.0 (v0.9.0): interfaces and rules may still change between minor versions; see [CHANGELOG.md](CHANGELOG.md). The Fast Tier (no build required, `syn`-, Cargo-metadata-, and manifest-based) and the Deep Tier (rust-analyzer-based, behind the `deep` Cargo feature) are implemented:
+`rustc` proves memory safety and types. Clippy lints individual items. Neither checks what happens **across files and crates** after a refactoring, a crate split, or an AI-agent rewrite:
 
-- `cargo judge` — combined findings from every detector that does not require opt-in configuration; the default view is grouped for triage and `--details` lists every finding
-- `cargo judge inspect` — crates, source files, and entry points detected via `cargo metadata`, plus the effective release profile of workspaces that build binaries
-- `cargo judge structure` — crates, targets, internal dependency edges, and measured structural concentration
-- `cargo judge complexity` — current production/test complexity rankings from the checked-out source tree
-- `cargo judge map` — compact workspace facts for refactoring plans: crates and
-  files ordered by measured aggregate cyclomatic complexity; production and
-  test-only code stay separate, and `--include-tests` opts tests into the
-  ranking; it also lists the highest-volume clone families as inspection
-  candidates; JSON is versioned for tooling, not an automatic recommendation
-- `cargo judge impact PATH` — deterministic change context for one discovered
-  Rust source file: crate targets and judge commands that read it directly;
-  it does not predict individual findings or reachability
-- `cargo judge health [--score]` — current-state complexity, syntax-level slop signals, and an optional health score (see below)
-- `cargo judge dupes --mode strict|mild|weak|semantic [--include-tests]` — duplicated token spans grouped into clone families; test-only code is opt-in
-- `cargo judge deps [--check-crates-io] [--check-rustc-lints] [--audit-json PATH] [--why CRATE]` — dependency-kind hygiene plus local name-collision checks; the crates.io lookups (`phantom-crate`, `phantom-version`, `fresh-low-reputation-dep`, `yanked-dependency`, `dep-single-maintainer`) are opt-in because judge makes no network calls otherwise; `--audit-json` cross-references an already-generated `cargo audit --json` report against the resolved dependency graph (`known-vulnerability`) — this command never runs `cargo-audit` itself; `--why CRATE` shows one dependency's source usages, enabled features, dependency kind, and resolved graph paths instead of running the hygiene checks
-- `cargo judge api` — focused public API surface analysis (the existing `api-surface` name remains available during migration); with `--features deep`, `internal_crates` in `judge.toml` adds a check for internal types in public signatures (see [Crate boundaries](docs/guides/boundaries.md#internal-crates-in-public-signatures))
-- `cargo judge boundaries` — opt-in crate boundaries from `judge.toml`, plus dependency cycles; `--graph dot|mermaid` prints the crate dependency graph itself instead of checking rules
-- `cargo judge assurance` — which correctness checks a workspace has (toolchain, lints, `unsafe` policy, overflow checks, dependency policy, mutation testing, property tests, fuzzing, Kani), which are missing, and which functions would gain most; `--harness ITEM` prints a [Kani](https://model-checking.github.io/kani/) harness for one of them
-- `cargo judge assurance run` — runs the installed ones of these tools (cargo-deny or cargo-audit, Kani, cargo-fuzz, cargo-mutants) and sums up the results; the only command that starts them, and it installs nothing (see [Assurance](#assurance))
-- `cargo judge publish-check [-p CRATE]` — what stands between the publishable crates and a release on crates.io: what the registry refuses, what a visitor misses (metadata, README, license text, archive size, benchmarks), and code to read again before others depend on it (see [Publish check](docs/guides/publish-check.md))
-- `cargo judge skill install [--dir DIR]` — installs the audit skill for coding agents that ships with judge: how to turn the leads of `publish-check` into reproduced defects, compare the state before and after a large rewrite, and look up search ranks on crates.io (see [The audit skill](docs/guides/publish-check.md#the-audit-skill))
-- `cargo judge errors`, `tests`, `unsafe`, `slop` — focused current-state projections with concrete locations and stated Fast-Tier limits
-- `cargo judge refactor [PATH]` — deterministic, evidence-backed refactoring review queue; `--format json` includes a ranked `next_actions` summary (top 10, derived from the same candidate ranking) alongside the full candidate list; it never invents a patch
-- `cargo judge module-graph` — `unlinked-file` and `orphan-module` findings from each crate's real `mod` tree
-- `cargo judge coverage` — imports an existing `cargo-llvm-cov` LCOV report and flags `untested-hotspot` functions; judge never measures coverage itself
-- `cargo judge patterns`, `principles` — advisory design-pattern and design-principle readings; they never affect the verdict or exit code. `explain-pattern`, `explain-principle` show one candidate's full evidence, and `fix-preview` its migration plan and affected call sites (deliberately no patch)
-- `cargo judge explain-rule ID` — documentation of one rule from the static rule registry (80 rules); a pure lookup that never runs an analysis
-- `cargo judge compare BASELINE` — compares the current project state with a saved findings artifact; works without Git
-- `cargo judge dead-code [--include-tests]` — Deep Tier, needs `--features deep` (see below)
-- `cargo judge explain <item-path> --why-live` — Deep Tier, needs `--features deep` (see below)
-- `--format json|sarif|markdown` — versioned JSON on every report command (written by default to `.judge/<command>.json`, or to `--output PATH`), SARIF 2.1.0 on the report-producing commands, and Markdown for the combined review summary and baseline delta
-- `--save-baseline` / `--baseline PATH` — save or compare findings against a baseline
+- A helper gets **copied into a new module** instead of moved — both compile, and the next bugfix only lands in one copy.
+- A `pub` item **loses its last caller** across the workspace, but the compiler stays silent because it is `pub`.
+- One dispatcher function **absorbs all the complexity** while the diff looks small.
+- A `[profile.release]` leftover ships an unoptimized binary or aborts on panic while the code relies on `catch_unwind`.
+- Critical functions have **no Kani proof, fuzz target, or mutation test** — or a proof gets silently deleted later.
+- A crate compiles cleanly, yet **`crates.io` would reject it** or real users hit a multi-byte string-slicing panic on day one.
 
-Every written JSON artifact starts with a `header`, followed by the command payload. It
-records the working directory, output path, generation timestamp, a short
-command description, and an assessment (`informational`, `review_recommended`,
-`analysis_incomplete`, or `blocking_findings`). The assessment is a triage
-hint, not an automatic refactoring instruction.
+`judge` (Cargo subcommand `cargo judge`, binary `cargo-judge`) catches these **structural, workspace-wide, and release-readiness issues** deterministically — without repeating anything `rustc` or Clippy already tells you.
 
-An MCP server adapter is available separately in [`judge-mcp/`](judge-mcp/) — a thin stdio adapter that shells out to an already-built `cargo-judge` binary and returns its `--format json` output as MCP tool calls; it computes nothing itself and is not a build or install requirement of judge.
+| Question | `rustc` | Clippy | `judge` |
+| --- | --- | --- | --- |
+| Type, borrow & lifetime errors | Yes | — | Left to the compiler |
+| Single-item style & correctness lints | Some | Yes | Left to Clippy |
+| Copy-pasted code across files & crates | — | — | **Clone families (`dupes`)** |
+| Unused `pub` APIs across a workspace | — | — | **Deep Tier (`dead-code`, `explain --why-live`)** |
+| Complexity hotspots & refactoring priority | — | Basic | **Complexity, maintainability & `refactor` queue** |
+| Crate boundaries, cycles & orphan modules | — | — | **`boundaries`, `module-graph`, `structure`** |
+| Did this PR make the workspace worse? | — | — | **Baseline `compare` (exit `1` only on new evidence)** |
+| Missing Kani proofs, fuzzers & mutation tests | — | — | **`assurance`, `--harness`, `assurance run`** |
+| Ready to publish to `crates.io`? | — | — | **`publish-check` + agent audit skill** |
 
-## Health Score
+### Core principles
 
-`cargo judge health --score` prints a score from 0–100 plus a letter grade (A ≥90, B ≥80, C ≥70, D ≥60, F below). Deductions are severity-weighted and normalized by authored-LOC density; per-crate weighting profiles are opt-in via `judge.toml`.
+- **Offline & deterministic:** Zero network calls by default (crates.io checks are opt-in), no Git history, no authorship, no telemetry, no SaaS. Human-written and agent-refactored code get identical findings.
+- **Honest evidence classes:** Every one of the **80 rules** declares its evidence class. **51 gating rules** (derived facts & bounded semantic results) can fail CI; **29 advisory heuristics** are listed separately and never fail a build.
+- **Never rewrites your code:** `judge` ranks hotspots, traces call paths, and prints starter Kani harnesses — editing the code always stays with you.
 
-Honest limits:
+---
 
-- The score is a configurable trend index, not an objective quality ranking. The delta against a baseline is the message, not the absolute number.
-- A trend is only shown with `--baseline PATH`, and only when the baseline was produced with the same score formula version and the same crate profiles. Anything else is explicitly reported as not comparable instead of showing a false delta.
-- When there is no basis to compute a score (e.g. no authored lines of code), the score is reported as unavailable and judge exits with code 2 — never a fake perfect score.
+## 60-Second Quickstart
 
-## Assurance
-
-The compiler rules out memory errors in safe code. Whether a sum overflows, a parser survives any input or a test would notice a broken safeguard needs other tools. `cargo judge assurance` leads there in small steps:
+Requires Rust 1.95+ (edition 2024).
 
 ```bash
-cargo judge assurance                 # what is there, what is missing, where to start
-cargo judge assurance --harness ITEM  # a Kani harness for one function
-cargo judge assurance run             # run the tools that are installed, except mutation testing
+# Install from crates.io
+cargo install cargo-judge
+
+# Or with the rust-analyzer Deep Tier (dead-code & why-live; slower first build)
+cargo install cargo-judge --features deep
 ```
 
-judge picks the technique from the function itself: integers and fixed arrays go to a proof with Kani, parsers to fuzzing, functions that delete files to mutation testing. `[assurance]` in `judge.toml` then states which functions must keep their proof or test, and `cargo judge assurance` exits with 1 when one is gone:
+Run from any Rust workspace root:
+
+```bash
+cargo judge                              # 1. Compact triage report grouped by rule
+cargo judge --details                    # 2. Every finding with file & line number
+cargo judge --save-baseline              # 3. Accept current state -> .judge/baseline.json
+cargo judge compare .judge/baseline.json # 4. CI gate: exit 1 only on NEW gating findings
+```
+
+> **Adopt on any existing codebase on day one:** Save a baseline of your current tree. Every subsequent `cargo judge compare` sorts findings into *unchanged*, *resolved*, and *introduced* — failing CI only when **new** evidence-backed findings appear.
+
+---
+
+## What `judge` Can Do
+
+### 1. Code Health, Clone Families & Refactoring Queue
+
+Find structural residue across the whole workspace without compiling it (Fast Tier):
+
+- **Cross-file duplicate code (`cargo judge dupes`):** Groups repeated token spans into prioritized clone families across files and crates (`--mode strict|mild|weak|semantic`). Production code and tests stay separate (`--include-tests` opts tests in).
+- **Complexity & Health Score (`cargo judge health --score`, `complexity`, `map`):** Measures cyclomatic & cognitive complexity, maintainability index, and syntax-level slop signals. Prints an optional 0–100 trend score + letter grade (A–F), normalized by authored LOC. Trends are only shown when compared against a compatible baseline — never a fake delta or fake perfect score.
+- **Prioritized Refactoring Queue (`cargo judge refactor [PATH]`):** Ranks files by the evidence pointing at them so you know where to look first. With `--format json`, includes a ranked `next_actions` top-10 list.
+- **Focused Projections & Coverage (`errors`, `tests`, `unsafe`, `slop`, `coverage`):** Drill into error handling, test quality, `unsafe` blocks, or import an existing `cargo-llvm-cov` LCOV report to flag `untested-hotspot` functions.
+
+### 2. Workspace Architecture, Public API & Dead Code
+
+- **Boundaries & Dependency Graph (`cargo judge boundaries`, `structure`, `module-graph`, `inspect`, `api`):**
+  - Enforce allowed/forbidden crate dependencies via `judge.toml` and detect cycles.
+  - Export your workspace crate graph directly: `cargo judge boundaries --graph mermaid` (or `dot`).
+  - Find `unlinked-file` and `orphan-module` leftovers from each crate's real `mod` tree (`module-graph`).
+  - Audit effective `[profile.release]` settings (`inspect`) for debugging leftovers or panic-strategy conflicts.
+  - Check change impact for a single file: `cargo judge impact src/lib.rs`.
+- **Deep Tier Dead Code (`--features deep`):** Loads the workspace into `rust-analyzer` (`ra_ap_ide`, `ra_ap_load-cargo`) for real reference resolution:
+  - `cargo judge dead-code [--include-tests] [--expand]` reports `unused-pub-workspace` items with no cross-crate references and no reachability from recognized entry points, plus evidence and optional `[feature_matrix]` combinations.
+  - `cargo judge explain <item-path> --why-live` prints the shortest evidenced call path from `main`, tests, or FFI (`#[no_mangle]`, `#[export_name]`, `#[wasm_bindgen]`), classifying every edge as `static`, `dynamic`, `macro`, `generated`, or `unknown`.
+  - Use `--expand` (or `[deep] expand = true` in `judge.toml`) to include proc-macro expansions and `build.rs` outputs. See the [Deep Tier guide](docs/guides/deep-tier.md).
+
+### 3. Dependency & Supply-Chain Hygiene
+
+```bash
+cargo judge deps                         # Dependency-kind hygiene & local name collisions (offline)
+cargo judge deps --why syn               # Exact usages, enabled features, kind & graph paths
+cargo judge deps --audit-json audit.json # Cross-reference an existing cargo-audit JSON report
+cargo judge deps --check-crates-io       # Opt-in crates.io checks (requires --features network)
+```
+
+- Explains *why* any dependency is in your workspace (`--why CRATE`) without running full hygiene checks.
+- With `--features network` and `--check-crates-io`, detects `phantom-crate`, `phantom-version`, `yanked-dependency`, `fresh-low-reputation-dep`, and `dep-single-maintainer`.
+
+### 4. Correctness Assurance & Formal Verification (`assurance`)
+
+The compiler rules out memory errors in safe code — not integer overflows in release builds, parsers that panic on hostile input, or deleted safeguards. `cargo judge assurance` guides your workspace from "tested" to "proved" in small steps:
+
+```bash
+cargo judge assurance                        # Audit 9 correctness checks & rank candidate functions
+cargo judge assurance --harness fn_name      # Generate a starter Kani proof harness for one function
+cargo judge assurance run                    # Run installed tools (deny/audit, Kani, fuzz; mutants opt-in)
+cargo judge assurance run --dry-run          # Preview exact commands without running them
+```
+
+- **Audits 9 safeguards:** pinned toolchain, lint policy, `unsafe` policy, release overflow checks, dependency policy, mutation testing, property tests, fuzzing, and Kani model checking.
+- **Matches functions to techniques:** pure integer/array functions → [Kani](https://model-checking.github.io/kani/) proofs; parsers returning `Result`/`Option` → fuzzing; string/collection builders → property tests; file-deleting functions → mutation testing.
+- **Lock proofs in CI:** Declare required checks and functions in `judge.toml` so `cargo judge assurance` exits with `1` if a human or coding agent removes a proof:
 
 ```toml
 [assurance]
@@ -104,159 +126,141 @@ checks = ["dependency-policy", "unsafe-policy"]
 kani = ["civil_date_from_days"]
 ```
 
-`assurance run` builds and runs workspace code, and the tools may use the network. Mutation testing can delete real files when a test touches them, so it starts only with `--only mutation-testing` or `--mutants-file`. Every other default command only reads. Details and limits: [Assurance guide](docs/guides/assurance.md).
+> `assurance run` is the only command that builds/runs workspace code or invokes external tools (it installs nothing). Mutation testing is opt-in (`--only mutation-testing` or `--mutants-file`) because mutated tests can execute real file deletions if tests are not isolated. See the [Assurance guide](docs/guides/assurance.md).
 
-## Deep Tier (`--features deep`)
+### 5. Pre-Release Crate Audit (`crates.io`) & Coding-Agent Integration
 
-The Deep Tier loads the workspace into rust-analyzer (`ra_ap_ide`, `ra_ap_load-cargo`) to work with real reference data instead of syntax-level guesses. Building it compiles the `ra_ap_*` crates, which takes noticeably longer than the default build.
-
-- `cargo judge dead-code [--include-tests]` — reports `unused-pub-workspace`: `pub` items with no reference from another workspace crate **and** no reachability from a recognized entry point of their own crate. This means "no use found in the examined view", not proven dead. `--include-tests` counts `#[test]`-only references as usage (off by default). Findings carry evidence (root-set size, searched crates, confidence reason) so you can judge the confidence yourself. `[feature_matrix] combinations` in `judge.toml` additionally checks reachability under the feature sets you ship (see [Feature combinations](docs/guides/deep-tier.md#feature-combinations)).
-- `cargo judge explain <item-path> --why-live` — the shortest evidenced call path from a recognized entry point (`fn main` in bins/examples; tests and benches with `--include-tests`; `#[no_mangle]`/`#[export_name]`/`#[wasm_bindgen]` always) to the item. Each edge is classified as `static`/`dynamic`/`macro`/`generated`/`unknown`.
-
-Known limits: by default the workspace is loaded without a proc-macro server and without running build scripts, so code produced by proc macros or `build.rs` is invisible to the analysis. `--expand` (or `[deep] expand = true` in `judge.toml`) loads both; see the [Deep Tier guide](docs/guides/deep-tier.md). Generic registration macros are not recognized either — an item that is only reached through one can be reported as unused.
-
-## Why judge
-
-- Deterministic findings, meant to be as readable for coding agents as for humans
-- No linter, no formatter, no security scanner — it complements Clippy/cargo-audit, not replaces them
-- No SaaS, no telemetry, no account
-
-## Install
-
-Requires Rust 1.95+ (edition 2024).
-
-### Build from source
+Before running `cargo publish`, see your crate the way `crates.io` and a first-time user will:
 
 ```bash
-git clone https://github.com/casoon/judge.git
-cd judge
-cargo build --release
-./target/release/cargo-judge --help
+cargo judge publish-check                # Check all publishable crates (offline, no build)
+cargo judge publish-check -p my-crate    # Check one specific crate
+cargo judge skill install                # Install the crate-publish-audit skill for coding agents
 ```
 
-### crates.io
+- **Release blockers (`blocked`, exit `1`):** Missing description/license, invalid keywords/categories, unpublished path dependencies — anything `crates.io` would reject.
+- **Crate-page gaps (`gap`):** Missing README doctests, outdated install snippets, missing `[package.metadata.docs.rs]`, missing license file in archive, bloated package content (>500 KiB of tests/benches), missing benchmarks, MSRV mismatches.
+- **Bug-pattern reading list (`leads`):** Surfaces syntax leads for classic Rust traps — multi-byte `str` slicing panics, unbounded recursion, `NaN`/`inf` float parsing, silent truncation limits, WASM/FFI boundary panics, Unicode case-folding mismatches, and unnecessary `chars().collect::<Vec<char>>()`. See the [Publish check guide](docs/guides/publish-check.md).
+- **Coding agents & MCP:**
+  - `cargo judge skill install [--dir DIR]` installs the built-in `crate-publish-audit` agent skill (default `~/.claude/skills`) to reproduce leads, compare before/after rewrites, and check `crates.io` search ranks.
+  - [`judge-mcp/`](judge-mcp/) provides an optional standalone stdio MCP server that wraps `cargo-judge --format json` for AI coding agents.
 
-```bash
-cargo install cargo-judge
-```
+### 6. Multi-Format Reports & CI Integration
 
-### cargo install (local path)
+Every report command supports machine and human handoff formats:
 
-```bash
-cargo install --path . --force
-```
+- **Terminal (TTY):** Compact grouped reports powered by [runemark](https://github.com/casoon/runemark), honouring `NO_COLOR` (`--color auto|always|never`).
+- **JSON (`--format json`):** Versioned schema written to `.judge/<command>.json` (or `--output PATH`) with a top-level `header` and triage `assessment` (`informational`, `review_recommended`, `analysis_incomplete`, `blocking_findings`).
+- **SARIF 2.1.0 (`--format sarif`):** Ready for GitHub Code Scanning and IDE integrations.
+- **Markdown (`--format markdown`):** Grouped executive summary written to `.judge/judge.md` for PR descriptions and review comments.
+- **PDF & Live Progress:** Pipe `--renderreport` to `renderreport render - -o judge.pdf`, or stream lifecycle phases as JSON Lines with `cargo judge --progress judge-progress.jsonl`.
 
-## Usage
+---
 
-```bash
-cargo judge                    # compact, structured combined triage report
-cargo judge --color always     # force terminal colors (even with NO_COLOR set)
-cargo judge --details          # every combined finding and source location
-cargo judge --format markdown  # review report, written to .judge/judge.md
-cargo judge --renderreport | renderreport render - -o judge.pdf  # the same report as a PDF (needs renderreport)
-cargo judge inspect            # crates, entry points, detected tiers
-cargo judge structure          # current workspace architecture
-cargo judge complexity         # measured complexity concentrations
-cargo judge refactor           # ranked evidence-backed review queue
-cargo judge map --format json  # writes compact facts to .judge/map.json
-cargo judge dupes --format json --output reports/dupes.json
-cargo judge map --include-tests # include test-only code in map ranking
-cargo judge impact src/lib.rs  # direct analysis and Cargo-target context
-cargo judge --progress judge-progress.jsonl  # live, versioned JSONL phases
-cargo judge dupes --mode mild  # production duplicate spans (test code: --include-tests)
-cargo judge deps --format json # dependency findings as JSON
-cargo judge assurance          # correctness checks: present, missing, where to start
-cargo judge publish-check      # is a crate ready for crates.io
-cargo judge skill install      # the audit skill for coding agents, to ~/.claude/skills
-cargo judge assurance run --dry-run  # the verifier, fuzzer and test commands that would run
-cargo judge deps --why syn      # one dependency's usages, features, kind, and graph paths
-cargo judge health --score     # health score, 0-100 + letter grade
-cargo judge --save-baseline    # save .judge/baseline.json
-cargo judge --baseline .judge/baseline.json
-cargo judge compare .judge/baseline.json  # current project state versus saved baseline
-cargo judge dead-code          # Deep Tier — binary must be built with --features deep
-```
+## Command Reference
 
-`cargo judge --progress PATH` is available for the bare combined run. It
-writes a flushed JSON Lines event stream to `PATH`; JSON reports are written
-to `.judge/judge.json` by default (or `--output PATH`), while TTY/SARIF stay
-on stdout. Each record has `schema_version`, `sequence`,
-`event` (`phase_started`/`phase_completed`, and a final `run_completed` or `run_failed` with
-phase `run`), and `phase`; it reports analysis
-lifecycle only, never provisional findings.
+### Triage, Health & Baselines
 
-The normal `cargo judge` terminal view is deliberately compact: it groups
-evidence-backed findings and advisory heuristics by rule and shows a
-representative location for each group. Use `cargo judge --details` for every
-location, or `cargo judge --format json` for the complete versioned artifact.
-Its TTY view uses color only on an interactive terminal and honours `NO_COLOR`;
-use `--color always` or `--color never` to override that policy.
+| Command | Purpose |
+| --- | --- |
+| `cargo judge` | Combined triage report from all default detectors (`--details` for every location) |
+| `cargo judge --save-baseline` | Save current findings to `.judge/baseline.json` |
+| `cargo judge compare <BASELINE>` | Compare current tree against a baseline (`exit 1` on new gating findings) |
+| `cargo judge health [--score]` | Complexity hotspots, slop signals, and optional 0–100 trend score |
+| `cargo judge dupes [--mode mild]` | Cross-file clone families (`strict`, `mild`, `weak`, `semantic`; `--include-tests`) |
+| `cargo judge refactor [PATH]` | Evidence-backed refactoring review queue (`--format json` includes top-10 `next_actions`) |
+| `cargo judge explain-rule <ID>` | Pure lookup of any of the 80 rules: evidence class, preconditions, verdict effect |
 
-`cargo judge --format markdown` renders the same grouped summary as Markdown
-for pull-request descriptions, issue comments, or other review handoffs: an
-executive summary, evidence-backed and advisory groups with counts and
-representative locations, and a next-steps section — never a raw per-finding
-dump. It is written to `.judge/judge.md` by default, or to `--output PATH`.
+### Architecture, Structure & Deep Tier
 
-## Suppressing a Finding
+| Command | Purpose |
+| --- | --- |
+| `cargo judge inspect` | Crates, source files, entry points, detected tiers, and effective release profile |
+| `cargo judge structure` | Crates, targets, internal dependency edges, and structural concentration |
+| `cargo judge map` | Compact workspace facts: files by aggregate complexity & largest clone families |
+| `cargo judge impact <PATH>` | Crate targets and `judge` commands affected by one Rust source file |
+| `cargo judge boundaries` | Enforce `judge.toml` crate boundaries & detect cycles (`--graph mermaid\|dot`) |
+| `cargo judge module-graph` | Detect `unlinked-file` and `orphan-module` issues from the real `mod` tree |
+| `cargo judge api` | Public API surface analysis (+ internal types in public signatures with `--features deep`) |
+| `cargo judge dead-code` | **Deep Tier:** `unused-pub-workspace` items (`--include-tests`, `--expand`) |
+| `cargo judge explain <ITEM> --why-live` | **Deep Tier:** shortest call path from an entry point to `<ITEM>` |
 
-To accept a single finding, name the rule and the reason in a comment at the end of the reported
-line or directly before it:
+### Dependencies, Assurance, Publishing & Advisory
+
+| Command | Purpose |
+| --- | --- |
+| `cargo judge deps` | Dependency-kind hygiene, collisions, `--why CRATE`, `--audit-json`, `--check-crates-io` |
+| `cargo judge assurance` | Audit 9 correctness checks, rank candidates, `--harness ITEM`, or `assurance run` |
+| `cargo judge publish-check [-p CRATE]` | Pre-release `crates.io` blockers, page gaps, and defect-pattern leads |
+| `cargo judge skill install\|show` | Install or inspect the bundled `crate-publish-audit` coding-agent skill |
+| `cargo judge errors\|tests\|unsafe\|slop` | Focused current-state projections with concrete locations |
+| `cargo judge coverage` | Import `cargo-llvm-cov` LCOV or `cargo-mutants` outcomes to flag untested hotspots |
+| `cargo judge patterns\|principles` | Advisory design-pattern/principle readings (`explain-pattern`, `fix-preview`) |
+| `cargo judge init` | Generate a commented starter `judge.toml` in the workspace root |
+
+Full option list and exit codes: [Commands reference](docs/reference/commands.md).
+
+---
+
+## Configuration & Suppressions
+
+### Workspace configuration (`judge.toml`)
+
+Run `cargo judge init` to generate a starter `judge.toml`. You can adjust any rule's level (`off`, `advisory`, or `gating`), configure crate boundaries, set `[assurance]` requirements, or configure Deep Tier options. Every report names active rule overrides in its header so verdicts are never relaxed silently.
+
+### Suppressing a single finding
+
+Name the rule and a mandatory reason at the end of the line or directly above it (a comment without a reason is an error, exit `2`):
 
 ```rust
-// judge-ignore: panic-in-lib — the caller checked that the value is present
+// judge-ignore: panic-in-lib — the caller verified that the value is present
 value.unwrap()
 ```
 
-The finding is dropped before the baseline, the verdict and the score, and the combined report
-counts it as an inline suppression. A comment without a reason is an error (exit 2). To turn a
-rule off for the whole workspace, set its level in `judge.toml`; see
-[Rules](docs/reference/rules.md#suppress-a-single-finding) for both.
+### Intentional duplicate code
 
-## Intentional Duplicate Code
-
-For a clearly intentional duplicate — for example an externally specified
-protocol adapter or a deliberately parallel implementation — put a reasoned
-comment immediately before each affected function:
+For an intentionally parallel implementation (e.g. a protocol adapter), place a reasoned directive immediately before the function:
 
 ```rust
 // judge-dupe-ignore: required external protocol shape; keeping variants parallel
 fn encode_v2(/* … */) { /* … */ }
 ```
 
-The directive suppresses only that next function body. It requires a
-non-empty reason and fails if it is not directly followed by a function, so a
-stale comment cannot silently suppress unrelated code. Use it sparingly: it
-documents an intentional exception; it is not a replacement for extracting a
-shared abstraction. `// judge-dupe-off: <reason>` … `// judge-dupe-on` remains
-available for a deliberately scoped multi-item range.
+Use `// judge-dupe-off: <reason>` … `// judge-dupe-on` for a scoped multi-item range. Brace-delimited macros with named fields (declarative configuration) are automatically excluded from duplicate detection.
 
-`dupes` treats a brace-delimited macro call with named fields (for example
-`candidate! { evidence: ..., migration: ... }`) as declarative configuration,
-not duplicated executable code. Ordinary macro calls remain part of the token
-analysis.
+---
 
-The `map`, `impact`, and progress JSON contracts are covered by CLI tests, so
-tooling can rely on their schema versions and their separation from stdout.
+## Installation & Development
 
-## Development
+### Install
+
+```bash
+# From crates.io
+cargo install cargo-judge
+
+# From a local checkout
+git clone https://github.com/casoon/judge.git
+cd judge
+cargo install --path . --force
+```
+
+### Optional Cargo features
+
+| Feature | What it adds | Build command |
+| --- | --- | --- |
+| `deep` | `rust-analyzer`-based Deep Tier (`dead-code`, `explain --why-live`, internal-type leaks) | `cargo build --features deep` |
+| `network` | Opt-in `crates.io` lookups for `deps --check-crates-io` (`ureq`) | `cargo build --features network` |
+
+### Running tests
 
 ```bash
 cargo build
 cargo test
-cargo test --features deep   # includes the Deep Tier (slow first build)
+cargo test --features deep   # includes the Deep Tier (slower first build)
 ```
 
-Optional Cargo feature:
-
-| Feature | What it adds | Build command |
-|---|---|---|
-| `deep` | rust-analyzer-based deep tier (`ra_ap_ide`, `ra_ap_load-cargo`) | `cargo build --features deep` |
-| `network` | opt-in crates.io lookups for `deps --check-crates-io` (`ureq`) | `cargo build --features network` |
+> **Pre-1.0 status (v0.9.0):** Interfaces and rules may still evolve between minor versions. See [MIGRATION.md](MIGRATION.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-Business Source License 1.1, see [LICENSE](LICENSE). Free for any use,
-including production, except offering `cargo-judge` (or a modified version)
-to third parties as a hosted/managed service or a competing product.
-Converts to Apache License 2.0 four years after each version's release.
+Business Source License 1.1 — see [LICENSE](LICENSE). Free for any use, including production, except offering `cargo-judge` (or a modified version) to third parties as a hosted/managed service or a competing product. Converts to Apache License 2.0 four years after each version's release.

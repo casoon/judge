@@ -11,8 +11,8 @@ export default defineConfig({
       name: 'judge',
       casoon: { path: '/tool-engineering/', label: 'Tool Engineering' },
       description:
-        'Deterministic post-refactoring analysis for Rust workspaces: evidence-backed findings, baselines and CI verdicts.',
-      tagline: 'Post-refactoring analysis for Rust',
+        'Deterministic workspace analysis for Rust: duplicate code, dead public APIs, complexity hotspots, CI baselines, Kani assurance, and crates.io publish checks.',
+      tagline: 'Workspace analysis, CI baselines & assurance for Rust',
       repo: 'casoon/judge',
       license: 'BUSL-1.1',
       packages: [
