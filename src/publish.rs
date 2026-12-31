@@ -99,8 +99,10 @@ pub struct CrateReadiness {
 #[serde(rename_all = "snake_case")]
 pub enum LeadKind {
     StrSlice,
+    AddressKey,
     BoundaryPanic,
     Recursion,
+    SilentLimit,
     FloatParse,
     PlaceholderReplace,
     CharsCollected,
@@ -110,9 +112,11 @@ pub enum LeadKind {
 impl LeadKind {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::StrSlice => "text cut at the length of another text",
+            Self::StrSlice => "text cut at a computed length",
+            Self::AddressKey => "address and length used as a key",
             Self::BoundaryPanic => "exported function that can panic",
             Self::Recursion => "recursion without a visible limit",
+            Self::SilentLimit => "limit that ends the work without a word",
             Self::FloatParse => "float parsed without a finite check",
             Self::PlaceholderReplace => "placeholder replaced as plain text",
             Self::CharsCollected => "whole text collected as chars",
@@ -126,11 +130,17 @@ impl LeadKind {
             Self::StrSlice => {
                 "Can the cut fall inside a multi-byte character? `get(..n)` or `strip_prefix` cannot panic."
             }
+            Self::AddressKey => {
+                "Does the text outlive the key? A freed address is used again, and a cache then returns the wrong entry."
+            }
             Self::BoundaryPanic => {
                 "Can the caller pass a length or index that panics? In WebAssembly that is a trap, not an error."
             }
             Self::Recursion => {
                 "How deep can hostile input nest? A thread has 2 MiB of stack by default."
+            }
+            Self::SilentLimit => {
+                "Does the caller learn that the limit was reached? An empty result reads as \"nothing found\"."
             }
             Self::FloatParse => {
                 "Does the format allow `inf`, `nan` and `1.`? `str::parse` accepts them."
@@ -224,13 +234,14 @@ pub fn analyze(
             checks.push(content_check(files));
         }
         checks.extend(benchmark_check(package));
+        let let_chain = find_leads(workspace, krate, &mut leads, &mut errors);
+        checks.extend(let_chain.and_then(|place| let_chain_check(package, &place)));
         crates.push(CrateReadiness {
             name: package.name.to_string(),
             version: package.version.to_string(),
             checks,
             package: files.map(summarize),
         });
-        find_leads(workspace, krate, &mut leads, &mut errors);
     }
     leads.sort_by(|left: &Lead, right: &Lead| {
         (left.kind, &left.file, left.line).cmp(&(right.kind, &right.file, right.line))
@@ -595,12 +606,43 @@ fn benchmark_check(package: &Package) -> Option<PublishCheck> {
     })
 }
 
+/// `if let .. && ..` needs Rust 1.88, whatever `rust-version` promises.
+fn let_chain_check(package: &Package, place: &str) -> Option<PublishCheck> {
+    let stated = package.rust_version.as_ref()?;
+    ((stated.major, stated.minor) < (1, 88)).then(|| {
+        check(
+            "msrv",
+            PublishStatus::Gap,
+            format!("rust-version is {stated}, but the let chain in {place} needs 1.88"),
+        )
+    })
+}
+
+#[derive(Default)]
+struct LetChains(Option<usize>);
+
+impl<'ast> Visit<'ast> for LetChains {
+    fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
+        use syn::spanned::Spanned;
+        if matches!(expr.op, syn::BinOp::And(_))
+            && [&expr.left, &expr.right]
+                .iter()
+                .any(|side| matches!(***side, syn::Expr::Let(_)))
+        {
+            self.0.get_or_insert(expr.op.span().start().line);
+        }
+        visit::visit_expr_binary(self, expr);
+    }
+}
+
+/// Collects the leads and returns the place of the first let chain.
 fn find_leads(
     workspace: &Workspace,
     krate: &CrateInfo,
     leads: &mut Vec<Lead>,
     errors: &mut Vec<String>,
-) {
+) -> Option<String> {
+    let mut let_chain = None;
     let test_files = crate::rules::api_surface::cfg_test_files(krate);
     for file in &krate.source_files {
         if !crate::assurance::is_library_file(krate, file) || test_files.contains(&file.path) {
@@ -626,6 +668,11 @@ fn find_leads(
             if site.is_test_context {
                 return;
             }
+            if let_chain.is_none() {
+                let mut chains = LetChains::default();
+                chains.visit_block(site.block);
+                let_chain = chains.0.map(|line| format!("{}:{line}", shown.display()));
+            }
             let start = site.ident_span.start().line;
             let is_exported = is_foreign_boundary(&site)
                 || (matches!(site.vis, Some(syn::Visibility::Public(_)))
@@ -643,6 +690,7 @@ fn find_leads(
             );
         });
     }
+    let_chain
 }
 
 fn has_wasm_bindgen(attrs: &[syn::Attribute]) -> bool {
@@ -758,7 +806,8 @@ struct LeadScan {
     is_method: bool,
     /// The signature returns a float, which gives `text.parse().ok()` its type.
     returns_float: bool,
-    /// Parameters of the function and its closures that hold text.
+    /// Names that hold text: parameters of the function and its closures, and
+    /// locals bound to the result of a text method.
     text_params: BTreeSet<String>,
     found: BTreeMap<LeadKind, usize>,
     first_panic: Option<usize>,
@@ -773,6 +822,49 @@ impl LeadScan {
     fn can_panic(&mut self, span: proc_macro2::Span) {
         self.first_panic.get_or_insert(span.start().line);
     }
+}
+
+/// `base.len() - n`: the length was checked, the character boundary was not.
+fn is_cut_from_the_end(bound: Option<&syn::Expr>, base: &str) -> bool {
+    matches!(bound, Some(syn::Expr::Binary(binary))
+        if matches!(binary.op, syn::BinOp::Sub(_))
+            && length_owner(Some(&binary.left)).as_deref() == Some(base))
+}
+
+/// Methods that return text whatever they are called on.
+const TEXT_METHODS: [&str; 5] = ["trim", "trim_start", "trim_end", "as_str", "to_string"];
+
+/// `MAX_DEPTH`, `LIMIT`: a constant that names a limit.
+fn names_a_limit(condition: &syn::Expr) -> bool {
+    let mut identifiers = BTreeSet::new();
+    crate::assurance::collect_idents(condition.to_token_stream(), &mut identifiers);
+    identifiers.iter().any(|identifier| {
+        !identifier.contains(|c: char| c.is_ascii_lowercase())
+            && ["MAX", "LIMIT", "BUDGET"]
+                .iter()
+                .any(|word| identifier.contains(word))
+    })
+}
+
+/// The block does nothing but return without a result.
+fn returns_nothing(block: &syn::Block) -> bool {
+    let [syn::Stmt::Expr(syn::Expr::Return(ret), _)] = block.stmts.as_slice() else {
+        return false;
+    };
+    ret.expr.as_ref().is_none_or(|value| {
+        [
+            "()",
+            "Vec::new()",
+            "vec![]",
+            "String::new()",
+            "Default::default()",
+        ]
+        .iter()
+        .any(|empty| {
+            let value = compact(value);
+            value == *empty || value == format!("Ok({empty})")
+        })
+    })
 }
 
 /// `X` in `X.len()` at a range end, for a plain name `X`.
@@ -841,6 +933,13 @@ impl<'ast> Visit<'ast> for LeadScan {
         self.can_panic(span);
         if let syn::Expr::Range(range) = expr.index.as_ref() {
             let base = name_of(&expr.expr);
+            if let Some(base) = &base
+                && self.text_params.contains(base)
+                && (is_cut_from_the_end(range.start.as_deref(), base)
+                    || is_cut_from_the_end(range.end.as_deref(), base))
+            {
+                self.lead(LeadKind::StrSlice, span);
+            }
             let owner =
                 length_owner(range.end.as_deref()).or_else(|| length_owner(range.start.as_deref()));
             if let Some(owner) = owner
@@ -854,7 +953,28 @@ impl<'ast> Visit<'ast> for LeadScan {
         visit::visit_expr_index(self, expr);
     }
 
+    fn visit_expr_tuple(&mut self, tuple: &'ast syn::ExprTuple) {
+        let has = |call: &str| tuple.elems.iter().any(|elem| compact(elem).contains(call));
+        if has(".as_ptr()") && has(".len()") {
+            self.lead(LeadKind::AddressKey, tuple.paren_token.span.join());
+        }
+        visit::visit_expr_tuple(self, tuple);
+    }
+
+    fn visit_expr_if(&mut self, expr: &'ast syn::ExprIf) {
+        if names_a_limit(&expr.cond) && returns_nothing(&expr.then_branch) {
+            self.lead(LeadKind::SilentLimit, expr.if_token.span);
+        }
+        visit::visit_expr_if(self, expr);
+    }
+
     fn visit_local(&mut self, local: &'ast syn::Local) {
+        if let (syn::Pat::Ident(name), Some(init)) = (&local.pat, &local.init)
+            && let syn::Expr::MethodCall(call) = init.expr.as_ref()
+            && TEXT_METHODS.iter().any(|method| call.method == method)
+        {
+            self.text_params.insert(name.ident.to_string());
+        }
         // `let x: f64 = text.parse()?;` and `let c: Vec<char> = ..collect();`
         if let (syn::Pat::Type(typed), Some(init)) = (&local.pat, &local.init) {
             let declared = compact(&typed.ty);

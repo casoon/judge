@@ -120,6 +120,7 @@ cargo judge assurance run --only model-checking
       'See what cargo or crates.io would refuse. Only that fails the command.',
       'Close the gaps on the crate page: keywords, README, license text, docs.rs features.',
       'Read the listed places, each with the question that tells a defect from a harmless line.',
+      'Or run `cargo judge skill install` and let your coding agent reproduce them, with the skill that ships with judge.',
     ],
     links: [
       { label: 'Publish check guide', href: url('docs/guides/publish-check/') },

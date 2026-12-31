@@ -242,6 +242,86 @@ fn text_cut_at_the_length_of_another_text() {
     }
 }
 
+/// Panicked in BarrierLab on `display:“none”` although the length was checked.
+#[test]
+fn text_cut_from_its_end() {
+    for cut in [
+        "fn f(v: &str) -> bool { v.len() >= 9 && v[v.len() - 9..].eq_ignore_ascii_case(\"important\") }",
+        "fn f(d: &Decl) -> bool { let v = d.value.trim(); v.len() >= 9 && v[..v.len() - 9].is_empty() }",
+    ] {
+        assert_eq!(leads(cut), [LeadKind::StrSlice], "{cut}");
+    }
+    for harmless in [
+        "fn f(v: &str) -> &str { if v.ends_with(\"px\") { &v[..v.len() - 2] } else { v } }",
+        "fn f(v: &str) -> Option<&str> { v.get(v.len() - 9..) }",
+        "fn f(v: &[u8]) -> &[u8] { &v[v.len() - 9..] }",
+    ] {
+        assert_eq!(leads(harmless), [], "{harmless}");
+    }
+}
+
+/// Returned the wrong name for the second `<name path>` of a Schematron message.
+#[test]
+fn an_address_as_a_key() {
+    assert_eq!(
+        leads("fn f(s: &str) -> (usize, usize) { (s.as_ptr() as usize, s.len()) }"),
+        [LeadKind::AddressKey]
+    );
+    assert_eq!(leads("fn f(s: &str) -> (&str, usize) { (s, s.len()) }"), []);
+}
+
+#[test]
+fn a_limit_that_ends_the_work_without_a_word() {
+    for silent in [
+        "fn f(n: usize) -> Vec<u8> { if n > MAX_CELLS { return Vec::new(); } g(n) }",
+        "fn f(n: usize) -> Result<Vec<u8>, E> { if n > MAX_CELLS * 4 { return Ok(vec![]); } g(n) }",
+        "fn f(&mut self) { if self.refs >= REF_BUDGET { return; } self.g(); }",
+    ] {
+        assert_eq!(leads(silent), [LeadKind::SilentLimit], "{silent}");
+    }
+    for harmless in [
+        "fn f(n: usize) -> Result<Vec<u8>, E> { if n > MAX_CELLS { return Err(E::TooLarge); } g(n) }",
+        "fn f(n: usize) -> Vec<u8> { if n == 0 { return Vec::new(); } g(n) }",
+        "fn f(&mut self) { if self.refs >= REF_BUDGET { self.truncated = true; return; } self.g(); }",
+    ] {
+        assert_eq!(leads(harmless), [], "{harmless}");
+    }
+}
+
+#[test]
+fn a_let_chain_needs_rust_1_88() {
+    let lib = |body: &str| format!("{LIB}pub fn f(a: Option<u8>, b: bool) {{ {body} }}\n");
+    let chain = lib("if let Some(_) = a && b {}");
+    let edition = COMPLETE.replace("2021", "2024");
+    let run = |manifest: &str, lib: &str| {
+        let dir = TempDir::new("publish-let-chain");
+        report(
+            &dir,
+            manifest,
+            &[("README.md", README), ("src/lib.rs", lib)],
+        )
+    };
+
+    let old = edition.replace("1.80", "1.85");
+    let found = run(&old, &chain);
+    let msrv = find(&found, "msrv");
+    assert_eq!(msrv.status, PublishStatus::Gap);
+    assert!(msrv.detail.contains("src/lib.rs:"), "{}", msrv.detail);
+
+    for (manifest, lib) in [
+        (edition.replace("1.80", "1.88"), chain),
+        (old, lib("if let Some(_) = a { if b {} }")),
+    ] {
+        let found = run(&manifest, &lib);
+        assert!(
+            found.crates[0]
+                .checks
+                .iter()
+                .all(|check| check.id != "msrv")
+        );
+    }
+}
+
 #[test]
 fn recursion_counts_only_without_a_visible_limit() {
     assert_eq!(

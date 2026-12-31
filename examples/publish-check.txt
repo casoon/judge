@@ -1,14 +1,17 @@
 publish-check: 1 publishable crate, 0 blocked, 0 not published
 
-cargo-judge 0.8.0 (82 files, 2.9 MiB)
+cargo-judge 0.8.0 (86 files, 2.9 MiB)
   ok       all 5 checks
 
-leads: 40 places to read, not findings
+leads: 41 places to read, not findings
   recursion without a visible limit (31)
     How deep can hostile input nest? A thread has 2 MiB of stack by default.
     contains_ident — src/assurance.rs:436
     collect_idents — src/assurance.rs:447
     classify — src/assurance.rs:611
+  limit that ends the work without a word (1)
+    Does the caller learn that the limit was reached? An empty result reads as "nothing found".
+    visit — src/rules/boundaries.rs:1434
   whole text collected as chars (1)
     Can large input get here? This takes four bytes per character; `char_indices` reads in place.
     levenshtein — src/rules/slopsquat.rs:128

@@ -37,6 +37,7 @@ installed version.
 | `assurance` | Which correctness checks the workspace has, which are missing, and which functions would gain most. `--harness ITEM` prints a Kani harness. Exits with 1 when a requirement from `[assurance]` in `judge.toml` is not met. See [Assurance](../../guides/assurance/). |
 | `assurance run` | Runs the installed tools the workspace is set up for: cargo-deny or cargo-audit, Kani, cargo-fuzz, cargo-mutants. Builds and runs workspace code; mutation testing only when named. `--dry-run` only shows the commands. |
 | `publish-check [-p CRATE]` | What stands between the publishable crates and a release on crates.io: what the registry refuses, what a visitor misses, and code to read again. Exits with 1 only when a crate would be refused. No build, no network. See [Publish check](../../guides/publish-check/). |
+| `skill install`, `skill show` | Installs or prints the audit skill for coding agents that ships with judge. `--dir DIR` names the skill folder (default `~/.claude/skills`), `--force` overwrites files that differ. See [The audit skill](../../guides/publish-check/#the-audit-skill). |
 | `errors`, `tests`, `unsafe`, `slop` | Focused current-state views with concrete locations and stated Fast-Tier limits. |
 | `coverage` | Imports an existing `cargo-llvm-cov` LCOV report and flags `untested-hotspot` functions. judge never measures coverage itself. |
 
