@@ -30,6 +30,7 @@ use commands::combined_analysis::collect_findings_with_progress;
 use commands::deep_commands::{run_dead_code, run_explain};
 use commands::health_command::run as run_health;
 use commands::publish_command::run_publish_check;
+use commands::skill_command::run_skill;
 use commands::workspace_commands::{
     run_complexity, run_impact, run_inspect, run_map, run_refactor, run_structure,
 };
@@ -411,6 +412,25 @@ struct PublishCheckOptions {
     /// Output format.
     #[arg(long, value_enum, default_value = "tty")]
     format: OutputFormat,
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillAction {
+    /// Print the instructions.
+    Show,
+    /// Write the skill into an agent's skill folder. Files that differ are
+    /// kept unless `--force` is given.
+    Install(SkillInstallOptions),
+}
+
+#[derive(Debug, Args)]
+struct SkillInstallOptions {
+    /// Skill folder of the agent. Default: `~/.claude/skills`.
+    #[arg(long, value_name = "DIR")]
+    dir: Option<PathBuf>,
+    /// Overwrite files that differ, for example after an update of judge.
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Args)]

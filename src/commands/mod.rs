@@ -13,4 +13,5 @@ pub(crate) mod combined_analysis;
 pub(crate) mod deep_commands;
 pub(crate) mod health_command;
 pub(crate) mod publish_command;
+pub(crate) mod skill_command;
 pub(crate) mod workspace_commands;

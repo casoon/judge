@@ -12,6 +12,8 @@ versions were published on crates.io.
 - **assurance:** `cargo judge assurance run` runs cargo-deny or cargo-audit, Kani, cargo-fuzz and cargo-mutants where they are installed and set up, and sums up the results. It is the only command that starts these tools; mutation testing runs only when named, because changed code can delete real files. Details: [Run the tools](https://casoon.github.io/judge/docs/guides/assurance/#run-the-tools).
 - **assurance:** `[assurance]` in `judge.toml` names checks and functions that must keep their proof or test; `cargo judge assurance` exits with 1 when one is gone. Details: [Require a proof or test](https://casoon.github.io/judge/docs/guides/assurance/#require-a-proof-or-test).
 - **publish-check:** `cargo judge publish-check` shows for every publishable crate what crates.io would refuse, what is missing on its page (metadata, README, license text, archive size, benchmarks), and places in the code where a known trap is possible. Also available through judge-mcp `review`. Details: [Publish check](https://casoon.github.io/judge/docs/guides/publish-check/).
+- **publish-check:** three new kinds of places to read again: text cut from its end (`v[v.len() - 9..]`), address and length of a text as a cache key, and a limit that ends the work with an empty result. A new `msrv` gap appears when a library uses let chains but `rust-version` is below 1.88. Details: [Leads](https://casoon.github.io/judge/docs/guides/publish-check/#leads).
+- **skill:** `cargo judge skill install` installs the audit skill for coding agents that now ships with judge; `skill show` prints it. Details: [The audit skill](https://casoon.github.io/judge/docs/guides/publish-check/#the-audit-skill).
 
 ### Changed
 

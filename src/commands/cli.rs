@@ -28,6 +28,7 @@ use crate::PatternsOptions;
 use crate::PrinciplesOptions;
 use crate::PublishCheckOptions;
 use crate::RefactorOptions;
+use crate::SkillAction;
 use crate::StructureOptions;
 use crate::run_api_surface;
 use crate::run_assurance;
@@ -52,6 +53,7 @@ use crate::run_patterns;
 use crate::run_principles;
 use crate::run_publish_check;
 use crate::run_refactor;
+use crate::run_skill;
 use crate::run_slop;
 use crate::run_structure;
 use crate::run_tests;
@@ -175,6 +177,10 @@ pub(crate) enum Command {
     /// others depend on it. Asks `cargo package --list` for the files; builds
     /// nothing and makes no network calls.
     PublishCheck(PublishCheckOptions),
+    /// The audit skill for coding agents that ships with judge: what to do
+    /// with the leads of `publish-check` and what judge cannot see.
+    #[command(subcommand)]
+    Skill(SkillAction),
 }
 
 impl Command {
@@ -218,7 +224,7 @@ impl Command {
                 None => (options.format, "assurance"),
             }),
             Self::PublishCheck(options) => Some((options.format, "publish-check")),
-            Self::Init => None,
+            Self::Init | Self::Skill(_) => None,
         }
     }
 
@@ -258,6 +264,7 @@ impl Command {
             Self::ModuleGraph(options) => run_module_graph(options, out),
             Self::Assurance(options) => run_assurance(options, out),
             Self::PublishCheck(options) => run_publish_check(options, out),
+            Self::Skill(action) => run_skill(action, out),
         }
     }
 }
