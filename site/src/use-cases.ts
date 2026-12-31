@@ -111,6 +111,22 @@ cargo judge assurance run --only model-checking
     ],
   },
   {
+    slug: 'publish-check',
+    eyebrow: 'crates.io',
+    title: 'Look at your crate the way a stranger will',
+    body: 'A crate that compiles can still be refused by crates.io, show an empty page, or panic on the first input its author never tried. judge checks every publishable crate for what blocks the release and what a visitor misses, and lists the places in the code where a known trap is possible.',
+    tags: ['crates.io', 'Release', 'README'],
+    steps: [
+      'See what cargo or crates.io would refuse. Only that fails the command.',
+      'Close the gaps on the crate page: keywords, README, license text, docs.rs features.',
+      'Read the listed places, each with the question that tells a defect from a harmless line.',
+    ],
+    links: [
+      { label: 'Publish check guide', href: url('docs/guides/publish-check/') },
+      { label: 'judge on its own crate', href: url('showcase/publish-check/') },
+    ],
+  },
+  {
     slug: 'release-profile',
     eyebrow: 'Cargo profiles',
     title: 'Ship the release build you meant to ship',

@@ -81,6 +81,15 @@ const examples_ = [
       'Which correctness checks judge’s own tree has and which are missing, and the functions where a proof, fuzzing, a property test or mutation testing would pay off first.',
   },
   {
+    slug: 'publish-check',
+    title: 'Publish check',
+    command: 'cargo judge publish-check',
+    file: 'publish-check.txt',
+    tags: ['crates.io', 'release', 'readme'],
+    description:
+      'What crates.io would refuse, what a visitor of the crate page misses, and places in the code worth reading again before a release.',
+  },
+  {
     slug: 'markdown-summary',
     title: 'Markdown summary',
     command: 'cargo judge --format markdown',

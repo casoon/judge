@@ -26,6 +26,7 @@ use crate::ModuleGraphOptions;
 use crate::OutputFormat;
 use crate::PatternsOptions;
 use crate::PrinciplesOptions;
+use crate::PublishCheckOptions;
 use crate::RefactorOptions;
 use crate::StructureOptions;
 use crate::run_api_surface;
@@ -49,6 +50,7 @@ use crate::run_map;
 use crate::run_module_graph;
 use crate::run_patterns;
 use crate::run_principles;
+use crate::run_publish_check;
 use crate::run_refactor;
 use crate::run_slop;
 use crate::run_structure;
@@ -167,6 +169,12 @@ pub(crate) enum Command {
     /// missing, and which functions would gain most. Runs none of the tools;
     /// `assurance run` does.
     Assurance(AssuranceOptions),
+    /// Show what stands between the crates and a release on crates.io: what
+    /// the registry refuses, what a visitor misses (metadata, README, license
+    /// text, package size, benchmarks), and which code to read again before
+    /// others depend on it. Asks `cargo package --list` for the files; builds
+    /// nothing and makes no network calls.
+    PublishCheck(PublishCheckOptions),
 }
 
 impl Command {
@@ -209,6 +217,7 @@ impl Command {
                 Some(AssuranceAction::Run(run)) => (run.format, "assurance-run"),
                 None => (options.format, "assurance"),
             }),
+            Self::PublishCheck(options) => Some((options.format, "publish-check")),
             Self::Init => None,
         }
     }
@@ -248,6 +257,7 @@ impl Command {
             Self::Api(options) => run_api_surface(options, out),
             Self::ModuleGraph(options) => run_module_graph(options, out),
             Self::Assurance(options) => run_assurance(options, out),
+            Self::PublishCheck(options) => run_publish_check(options, out),
         }
     }
 }
