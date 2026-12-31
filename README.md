@@ -33,7 +33,7 @@ See [MIGRATION.md](MIGRATION.md) for breaking changes and CLI migration details.
 
 ## Status
 
-Pre-1.0 (v0.8.0): interfaces and rules may still change between minor versions; see [CHANGELOG.md](CHANGELOG.md). The Fast Tier (no build required, `syn`-, Cargo-metadata-, and manifest-based) and the Deep Tier (rust-analyzer-based, behind the `deep` Cargo feature) are implemented:
+Pre-1.0 (v0.9.0): interfaces and rules may still change between minor versions; see [CHANGELOG.md](CHANGELOG.md). The Fast Tier (no build required, `syn`-, Cargo-metadata-, and manifest-based) and the Deep Tier (rust-analyzer-based, behind the `deep` Cargo feature) are implemented:
 
 - `cargo judge` — combined findings from every detector that does not require opt-in configuration; the default view is grouped for triage and `--details` lists every finding
 - `cargo judge inspect` — crates, source files, and entry points detected via `cargo metadata`, plus the effective release profile of workspaces that build binaries
