@@ -6,6 +6,8 @@ versions were published on crates.io.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
 ### Added
 
 - **assurance:** `cargo judge assurance` shows which correctness checks a workspace has (toolchain, lints, `unsafe` policy, overflow checks, dependency policy, mutation testing, property tests, fuzzing, Kani), which are missing, and which functions would gain most; `--harness ITEM` prints a Kani harness. Also available through judge-mcp `review`. Details: [Assurance](https://casoon.github.io/judge/docs/guides/assurance/).
@@ -24,7 +26,7 @@ versions were published on crates.io.
 - **Pages:** the documentation covers `judge-ignore` comments ([Rules](https://casoon.github.io/judge/docs/reference/rules/#suppress-a-single-finding)), `internal_crates` ([Crate boundaries](https://casoon.github.io/judge/docs/guides/boundaries/#internal-crates-in-public-signatures)) and `[feature_matrix] combinations` ([Deep Tier](https://casoon.github.io/judge/docs/guides/deep-tier/#feature-combinations)).
 - **Pages:** the project site uses the current shared theme (0.30.4).
 - **Pages:** the footer links the matching CASOON service page.
-- **Project site:** examples and the start-page terminal scene show judge 0.8.0 output on its own source tree (theme 0.17.1).
+- **Project site:** examples and the start-page terminal scene show judge 0.8.0 output on its own source tree.
 
 ### Fixed
 
@@ -55,6 +57,10 @@ versions were published on crates.io.
 - **Workspace scan:** files of a nested package with its own `Cargo.toml`, such as an excluded `fuzz/` directory, are no longer attributed to the enclosing crate.
 - **workspace-dep-drift:** several requirements for one dependency within a single crate are no longer reported as drift.
 - **yanked-dependency:** path, git and alternate-registry packages are no longer looked up, so `deps --check-crates-io` does not send their names to crates.io.
+
+### Security
+
+- **Dependencies:** `Cargo.lock` uses `serde_json` and `url` versions without the known advisories (RUSTSEC-2026-0650, -0649, -0659, -0592), so `cargo install cargo-judge --locked` gets them.
 
 ## [0.8.0] - 2026-11-24
 

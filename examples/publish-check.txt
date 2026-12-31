@@ -1,6 +1,6 @@
 publish-check: 1 publishable crate, 0 blocked, 0 not published
 
-cargo-judge 0.8.0 (86 files, 2.9 MiB)
+cargo-judge 0.9.0 (86 files, 2.9 MiB)
   ok       all 5 checks
 
 leads: 41 places to read, not findings
