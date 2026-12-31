@@ -1102,23 +1102,33 @@ fn civil_date_from_days(days_since_unix_epoch: i64) -> (i64, i64, i64) {
 mod civil_date_proofs {
     use super::civil_date_from_days;
 
-    /// Every day from 1970-01-01 to 9999-12-30 maps to a month from 1 to 12 and
-    /// a day from 1 to 31, and the following day continues it: the next day of
-    /// the month, the first of the next month or New Year's Day.
+    /// Written out from the calendar, independent of the arithmetic under proof.
+    fn days_in_month(year: i64, month: i64) -> i64 {
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        }
+    }
+
+    /// Day 0 is 1970-01-01, and every later day until 9999-12-31 is the calendar
+    /// successor of the day before. Together this fixes every date in the range.
     #[kani::proof]
-    fn every_day_until_9999_is_a_valid_date() {
+    fn every_day_until_9999_follows_the_calendar() {
+        assert!(civil_date_from_days(0) == (1970, 1, 1));
+
         let days: i64 = kani::any_where(|days| (0..2_932_896).contains(days));
         let (year, month, day) = civil_date_from_days(days);
-        assert!((1970..=9999).contains(&year));
-        assert!((1..=12).contains(&month));
-        assert!((1..=31).contains(&day));
-
-        let next = civil_date_from_days(days + 1);
-        assert!(
-            next == (year, month, day + 1)
-                || (day >= 28 && next == (year, month + 1, 1))
-                || next == (year + 1, 1, 1) && (month, day) == (12, 31)
-        );
+        let expected = if day < days_in_month(year, month) {
+            (year, month, day + 1)
+        } else if month < 12 {
+            (year, month + 1, 1)
+        } else {
+            (year + 1, 1, 1)
+        };
+        assert!(civil_date_from_days(days + 1) == expected);
     }
 }
 
