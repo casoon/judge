@@ -265,6 +265,7 @@ struct Scan {
     /// own, which `#![forbid(unsafe_code)]` in the library does not reach.
     crates_with_unsafe_elsewhere: BTreeSet<String>,
     crates_forbidding_unsafe: BTreeSet<String>,
+    crates_denying_unsafe: BTreeSet<String>,
     errors: Vec<String>,
 }
 
@@ -373,6 +374,7 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
         .map(|entry| entry.path.as_path())
         .collect();
     let mut forbidding_roots = 0;
+    let mut denying_roots = 0;
     let harnesses_before = scan.kani_harnesses;
     let test_files = crate::rules::api_surface::cfg_test_files(krate);
     for file in &krate.source_files {
@@ -392,8 +394,12 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
                 continue;
             }
         };
-        if roots.contains(file.path.as_path()) && forbids_unsafe(&parsed.ast.attrs) {
-            forbidding_roots += 1;
+        if roots.contains(file.path.as_path()) {
+            match unsafe_attr_policy(&parsed.ast.attrs) {
+                UnsafePolicy::Forbid => forbidding_roots += 1,
+                UnsafePolicy::Deny => denying_roots += 1,
+                UnsafePolicy::None => {}
+            }
         }
         let is_own_crate = is_crate_of_its_own(krate, file);
         if contains_ident(parsed.ast.to_token_stream(), "unsafe") {
@@ -419,14 +425,41 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
     }
     if !roots.is_empty() && forbidding_roots == roots.len() {
         scan.crates_forbidding_unsafe.insert(krate.name.clone());
+    } else if !roots.is_empty() && forbidding_roots + denying_roots == roots.len() {
+        scan.crates_denying_unsafe.insert(krate.name.clone());
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnsafePolicy {
+    None,
+    Deny,
+    Forbid,
+}
+
+impl UnsafePolicy {
+    fn stronger(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Forbid, _) | (_, Self::Forbid) => Self::Forbid,
+            (Self::Deny, _) | (_, Self::Deny) => Self::Deny,
+            _ => Self::None,
+        }
     }
 }
 
 /// `#![forbid(unsafe_code)]` or `#![deny(unsafe_code)]`.
-fn forbids_unsafe(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        (attr.path().is_ident("forbid") || attr.path().is_ident("deny"))
-            && contains_ident(attr.meta.to_token_stream(), "unsafe_code")
+fn unsafe_attr_policy(attrs: &[syn::Attribute]) -> UnsafePolicy {
+    attrs.iter().fold(UnsafePolicy::None, |policy, attr| {
+        if !contains_ident(attr.meta.to_token_stream(), "unsafe_code") {
+            return policy;
+        }
+        if attr.path().is_ident("forbid") {
+            policy.stronger(UnsafePolicy::Forbid)
+        } else if attr.path().is_ident("deny") {
+            policy.stronger(UnsafePolicy::Deny)
+        } else {
+            policy
+        }
     })
 }
 
@@ -1026,11 +1059,15 @@ fn lints_check(
 }
 
 /// `unsafe_code = "forbid"`/`"deny"`, plain or as `{ level = ".." }`.
-fn lint_table_forbids_unsafe(lints: Option<&toml::Value>) -> bool {
-    lints
+fn lint_table_unsafe_policy(lints: Option<&toml::Value>) -> UnsafePolicy {
+    match lints
         .and_then(|lints| lookup(lints, &["rust", "unsafe_code"]))
         .and_then(|lint| lint.as_str().or_else(|| lint.get("level")?.as_str()))
-        .is_some_and(|level| level == "forbid" || level == "deny")
+    {
+        Some("forbid") => UnsafePolicy::Forbid,
+        Some("deny") => UnsafePolicy::Deny,
+        _ => UnsafePolicy::None,
+    }
 }
 
 fn unsafe_check(
@@ -1039,25 +1076,42 @@ fn unsafe_check(
     scan: &Scan,
 ) -> Check {
     const ID: &str = "unsafe-policy";
-    let shared = lint_table_forbids_unsafe(root.and_then(|r| lookup(r, &["workspace", "lints"])));
-    let open: Vec<&str> = manifests
-        .iter()
-        .filter(|(krate, manifest)| {
-            let own = manifest.as_ref().and_then(|manifest| manifest.get("lints"));
-            !(scan.crates_with_unsafe.contains(&krate.name)
-                || scan.crates_forbidding_unsafe.contains(&krate.name)
-                || lint_table_forbids_unsafe(own)
-                || (shared && inherits_workspace_lints(manifest.as_ref())))
-        })
-        .map(|(krate, _)| krate.name.as_str())
-        .collect();
+    let shared = lint_table_unsafe_policy(root.and_then(|r| lookup(r, &["workspace", "lints"])));
+    let mut open = Vec::new();
+    let mut denying = Vec::new();
+    for (krate, manifest) in manifests {
+        if scan.crates_with_unsafe.contains(&krate.name) {
+            continue;
+        }
+        let own = manifest.as_ref().and_then(|manifest| manifest.get("lints"));
+        let crate_attr = if scan.crates_forbidding_unsafe.contains(&krate.name) {
+            UnsafePolicy::Forbid
+        } else if scan.crates_denying_unsafe.contains(&krate.name) {
+            UnsafePolicy::Deny
+        } else {
+            UnsafePolicy::None
+        };
+        let inherited = if inherits_workspace_lints(manifest.as_ref()) {
+            shared
+        } else {
+            UnsafePolicy::None
+        };
+        let effective = crate_attr
+            .stronger(lint_table_unsafe_policy(own))
+            .stronger(inherited);
+        match effective {
+            UnsafePolicy::Forbid => {}
+            UnsafePolicy::Deny => denying.push(krate.name.as_str()),
+            UnsafePolicy::None => open.push(krate.name.as_str()),
+        }
+    }
     let with_unsafe: Vec<&str> = scan.crates_with_unsafe.iter().map(String::as_str).collect();
     let suffix = if with_unsafe.is_empty() {
         String::new()
     } else {
         format!("; unsafe code in {}", list(&with_unsafe))
     };
-    if open.is_empty() {
+    if open.is_empty() && denying.is_empty() {
         return check(
             ID,
             CheckStatus::Present,
@@ -1069,6 +1123,25 @@ fn unsafe_check(
                     list(&with_unsafe)
                 )
             },
+        );
+    }
+    if open.is_empty() {
+        let suggestion = if denying
+            .iter()
+            .any(|name| scan.crates_with_unsafe_elsewhere.contains(*name))
+        {
+            "use #![forbid(unsafe_code)] instead of deny so #[allow(unsafe_code)] cannot override it"
+        } else {
+            "set unsafe_code = \"forbid\" instead of \"deny\" under [workspace.lints.rust]"
+        };
+        return gap(
+            ID,
+            CheckStatus::Partial,
+            format!(
+                "{} uses deny(unsafe_code), which #[allow(unsafe_code)] can override{suffix}",
+                list(&denying)
+            ),
+            suggestion,
         );
     }
     let status = if open.len() == manifests.len() {
@@ -1085,15 +1158,19 @@ fn unsafe_check(
     } else {
         "set unsafe_code = \"forbid\" under [workspace.lints.rust]"
     };
-    gap(
-        ID,
-        status,
+    let detail = if denying.is_empty() {
         format!(
             "no unsafe code in {}, but nothing rules it out{suffix}",
             list(&open)
-        ),
-        suggestion,
-    )
+        )
+    } else {
+        format!(
+            "no unsafe code in {}, but nothing rules it out; {} uses deny instead of forbid{suffix}",
+            list(&open),
+            list(&denying)
+        )
+    };
+    gap(ID, status, detail, suggestion)
 }
 
 fn overflow_check(workspace: &Workspace) -> Check {

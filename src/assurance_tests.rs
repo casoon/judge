@@ -411,3 +411,21 @@ fn unsafe_code_in_an_example_is_not_blamed_on_the_library() {
             .contains("#![forbid(unsafe_code)]")
     );
 }
+
+#[test]
+fn deny_unsafe_code_is_partial_instead_of_present() {
+    let dir = TempDir::new("assurance-deny-attr");
+    let report = report_for(&dir, MANIFEST, &[("src/lib.rs", "#![deny(unsafe_code)]\n")]);
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.id == "unsafe-policy")
+        .unwrap();
+    assert_eq!(check.status, CheckStatus::Partial);
+    assert!(check.evidence.contains("deny"), "{}", check.evidence);
+
+    let dir = TempDir::new("assurance-deny-lint-table");
+    let manifest = format!("{MANIFEST}[lints.rust]\nunsafe_code = \"deny\"\n");
+    let report = report_for(&dir, &manifest, &[("src/lib.rs", "")]);
+    assert_eq!(status(&report, "unsafe-policy"), CheckStatus::Partial);
+}
