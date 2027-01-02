@@ -412,10 +412,11 @@ fn scan_crate(workspace: &Workspace, krate: &CrateInfo, scan: &mut Scan) {
         }
         PropertyTests(&mut scan.named_in_property_test).visit_file(&parsed.ast);
         let is_library_code = is_library_file(krate, file) && !test_files.contains(&file.path);
+        let scalar_structs = scalar_structs_in_file(&parsed.ast);
         walk_functions(&parsed.ast, |site| {
             scan_kani(&site, &shown, scan);
             if is_library_code && !site.is_test_context {
-                scan_function(&site, &shown, scan);
+                scan_function(&site, &shown, &scalar_structs, scan);
             }
         });
     }
@@ -543,7 +544,12 @@ fn scan_kani(site: &FunctionSite<'_>, file: &Path, scan: &mut Scan) {
     }
 }
 
-fn scan_function(site: &FunctionSite<'_>, file: &Path, scan: &mut Scan) {
+fn scan_function(
+    site: &FunctionSite<'_>,
+    file: &Path,
+    scalar_structs: &BTreeSet<String>,
+    scan: &mut Scan,
+) {
     let mut body = BodyScan::default();
     body.visit_block(site.block);
 
@@ -573,7 +579,16 @@ fn scan_function(site: &FunctionSite<'_>, file: &Path, scan: &mut Scan) {
         scan.not_listed.side_effects += 1;
         return;
     }
-    let inputs: Vec<(String, Input)> = site.sig.inputs.iter().map(parameter).collect();
+    let owner = site
+        .qualified_name
+        .rsplit_once("::")
+        .map(|(prefix, _)| prefix.rsplit("::").next().unwrap_or(prefix));
+    let inputs: Vec<(String, Input)> = site
+        .sig
+        .inputs
+        .iter()
+        .map(|arg| parameter(arg, owner, scalar_structs))
+        .collect();
     let is_generic = site.sig.generics.type_params().next().is_some()
         || site.sig.generics.const_params().next().is_some();
     if is_generic || inputs.iter().any(|(_, input)| *input == Input::Other) {
@@ -623,15 +638,83 @@ fn type_name(ty: &syn::Type) -> Option<String> {
     }
 }
 
-fn parameter(argument: &syn::FnArg) -> (String, Input) {
+/// Collects structs in a file whose fields are all scalars (integers, `bool`,
+/// `char`, `Duration`, fixed arrays/options of those), so methods taking `self`
+/// or an options struct become Kani candidates (e.g. `Date::days`, `decide_coarse`).
+fn scalar_structs_in_file(file: &syn::File) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for item in &file.items {
+        if let syn::Item::Struct(item_struct) = item
+            && item_struct.generics.type_params().next().is_none()
+            && item_struct.generics.const_params().next().is_none()
+            && matches!(&item_struct.fields, syn::Fields::Named(fields) if !fields.named.is_empty())
+            && item_struct
+                .fields
+                .iter()
+                .all(|field| is_scalar_field_type(&field.ty))
+        {
+            names.insert(item_struct.ident.to_string());
+        }
+    }
+    names
+}
+
+fn is_scalar_field_type(ty: &syn::Type) -> bool {
+    if matches!(classify(ty), Input::Scalar(_)) {
+        return true;
+    }
+    match ty {
+        syn::Type::Path(path) => {
+            let Some(last) = path.path.segments.last() else {
+                return false;
+            };
+            match last.ident.to_string().as_str() {
+                "Duration" => true,
+                "Option" => match &last.arguments {
+                    syn::PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| {
+                        matches!(arg, syn::GenericArgument::Type(inner) if is_scalar_field_type(inner))
+                    }),
+                    _ => false,
+                },
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn parameter(
+    argument: &syn::FnArg,
+    owner: Option<&str>,
+    scalar_structs: &BTreeSet<String>,
+) -> (String, Input) {
     match argument {
-        syn::FnArg::Receiver(_) => ("self".to_string(), Input::Other),
+        syn::FnArg::Receiver(_) => {
+            let input = owner
+                .filter(|name| scalar_structs.contains(*name))
+                .map_or(Input::Other, |name| Input::Scalar(name.to_string()));
+            ("self".to_string(), input)
+        }
         syn::FnArg::Typed(typed) => {
             let name = match typed.pat.as_ref() {
                 syn::Pat::Ident(pat) => pat.ident.to_string(),
                 _ => "input".to_string(),
             };
-            (name, classify(&typed.ty))
+            let classified = classify(&typed.ty);
+            let input = if classified == Input::Other {
+                let inner = match typed.ty.as_ref() {
+                    syn::Type::Reference(reference) if reference.mutability.is_none() => {
+                        &reference.elem
+                    }
+                    other => other,
+                };
+                type_name(inner)
+                    .filter(|ty_name| scalar_structs.contains(ty_name))
+                    .map_or(Input::Other, Input::Scalar)
+            } else {
+                classified
+            };
+            (name, input)
         }
     }
 }

@@ -116,6 +116,8 @@ mod tests {
             LeadKind::SilentLimit,
             LeadKind::FloatParse,
             LeadKind::PlaceholderReplace,
+            LeadKind::SilentDefault,
+            LeadKind::ShiftInLoop,
         ] {
             let name = serde_json::to_string(&kind).unwrap();
             let name = name.trim_matches('"');

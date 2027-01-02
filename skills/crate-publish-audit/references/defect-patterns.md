@@ -13,6 +13,8 @@ Per pattern: how to recognize it, what triggers it, what fixes it. "judge" names
 | `char::is_whitespace` and `trim()` accept Unicode spaces | U+00A0 between two tokens | the whitespace set of the format |
 | `i64::MIN % -1` and `/ -1` panic in release builds too | exactly these values | `checked_rem`, `checked_div` |
 | `+` and `*` wrap silently in release builds, `as` truncates | largest value of the type | `checked_*`, `try_from` |
+| Variable shift inside a loop (`1u16 << (n + 1)`). judge: `shift_in_loop` | shift distance reaches type width: wraps in release and can loop forever | bound the shift distance or use `checked_shl` |
+| `.unwrap_or_default()` hides a read or parse error. judge: `silent_default` | missing/corrupt data silently looks empty or zero | propagate the error or document why empty is valid |
 
 ## Cutting, searching, replacing
 

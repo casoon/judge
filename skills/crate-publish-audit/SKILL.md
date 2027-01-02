@@ -77,7 +77,7 @@ Read `references/defect-patterns.md`. Then:
    into separate target directories, and give both the same input: the test corpus, then mutated copies
    of it. Settle each difference by the specification. Run `#[ignore]` tests too; often only CI does.
 2. Work through the leads: `str_slice`, `address_key`, `boundary_panic`, `recursion` in parsers,
-   `silent_limit`, `float_parse`, `placeholder_replace`, then the rest.
+   `silent_limit`, `float_parse`, `placeholder_replace`, `silent_default`, `shift_in_loop`, then the rest.
 3. Look for the patterns without a lead at every entry point that takes foreign input.
 4. Reproduce each suspicion through the **public API**: a small crate outside the workspace with a `path`
    dependency, its own target directory and a time limit. Run a valid and a clearly invalid input beside it.
