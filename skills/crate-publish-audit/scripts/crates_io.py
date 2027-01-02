@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 
 API = "https://crates.io/api/v1/crates"
-USER_AGENT = "crate-publish-audit/1.0"
+USER_AGENT = "crate-publish-audit/1.0 (+https://github.com/casoon/judge)"
 PAGE = 100
 RANK_PAGES = 2
 _last = 0.0

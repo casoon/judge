@@ -233,6 +233,7 @@ pub fn analyze_file(
         visitor_trait_impl_stack: Vec::new(),
         drop_impl_stack: Vec::new(),
         in_drop_drop_body: false,
+        in_deleting_fn: false,
         kani_depth: 0,
         documented_lines: documented_lines(source),
         known_fns,
@@ -356,6 +357,11 @@ struct SlopVisitor<'a> {
     /// idiomatic `let _ = ...;` there (see todo.md §G1 `swallowed-result`:
     /// `drop` cannot return a `Result`, so discarding is the only option).
     in_drop_drop_body: bool,
+    /// Whether the current function body calls a file/directory deletion API
+    /// (`remove_file`, `remove_dir`, `remove_dir_all`), enabling stricter
+    /// swallowed-read-error detection (`if let Ok(..)` without `else`,
+    /// `.filter_map(Result::ok)`).
+    in_deleting_fn: bool,
     /// Nesting depth inside `#[cfg(kani)]` modules/functions or `#[kani::proof*]`
     /// harnesses. Discarding results there is proof-harness plumbing, not a
     /// swallowed production error.
@@ -769,7 +775,10 @@ impl<'ast> Visit<'ast> for SlopVisitor<'_> {
         if kani {
             self.kani_depth += 1;
         }
+        let prev_deleting = self.in_deleting_fn;
+        self.in_deleting_fn = block_deletes_files(&node.block);
         visit::visit_item_fn(self, node);
+        self.in_deleting_fn = prev_deleting;
         if kani {
             self.kani_depth -= 1;
         }
@@ -792,7 +801,10 @@ impl<'ast> Visit<'ast> for SlopVisitor<'_> {
             self.drop_impl_stack.last().copied().unwrap_or(false) && node.sig.ident == "drop";
         let prev_in_drop_drop_body = self.in_drop_drop_body;
         self.in_drop_drop_body = is_drop_drop;
+        let prev_deleting = self.in_deleting_fn;
+        self.in_deleting_fn = block_deletes_files(&node.block);
         visit::visit_impl_item_fn(self, node);
+        self.in_deleting_fn = prev_deleting;
         self.in_drop_drop_body = prev_in_drop_drop_body;
         self.exit_feature_gated(gated);
         self.path.pop();
@@ -865,9 +877,47 @@ impl<'ast> Visit<'ast> for SlopVisitor<'_> {
         visit::visit_arm(self, arm);
     }
 
+    fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
+        if self.in_deleting_fn
+            && !self.in_drop_drop_body
+            && self.kani_depth == 0
+            && node.method == "filter_map"
+            && node.args.len() == 1
+        {
+            let args = &node.args;
+            if quote!(#args).to_string().contains("Result :: ok") {
+                let item_path = self.current_item_path();
+                self.record(
+                    SWALLOWED_RESULT_RULE,
+                    node.span(),
+                    Severity::Warn,
+                    item_path,
+                );
+            }
+        }
+        visit::visit_expr_method_call(self, node);
+    }
+
     /// `if let Err(_) = ... { }` with no `else` — the `if let` sibling of
-    /// `empty-error-arm`.
+    /// `empty-error-arm`. Inside a deleting function, `if let Ok(..) = ... { }`
+    /// with no `else` is also flagged as `swallowed-result` (silently dropping
+    /// read errors before deletion).
     fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.in_deleting_fn
+            && !self.in_drop_drop_body
+            && self.kani_depth == 0
+            && let Some((if_expr, pat)) = if_let_cond_pat(expr)
+            && if_expr.else_branch.is_none()
+            && is_ok_pat(pat)
+        {
+            let item_path = self.current_item_path();
+            self.record(
+                SWALLOWED_RESULT_RULE,
+                if_expr.span(),
+                Severity::Warn,
+                item_path,
+            );
+        }
         if let Some((if_expr, pat)) = if_let_cond_pat(expr)
             && if_expr.else_branch.is_none()
             && if_expr.then_branch.stmts.is_empty()
@@ -1492,6 +1542,37 @@ fn is_kani_scope(attrs: &[Attribute]) -> bool {
     })
 }
 
+/// Whether `block` mentions a file/directory deletion function.
+fn block_deletes_files(block: &Block) -> bool {
+    struct Deletes(bool);
+    impl<'ast> Visit<'ast> for Deletes {
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            if self.0 {
+                return;
+            }
+            if let Some(last) = path.segments.last()
+                && matches!(
+                    last.ident.to_string().as_str(),
+                    "remove_file" | "remove_dir" | "remove_dir_all"
+                )
+            {
+                self.0 = true;
+            }
+            visit::visit_path(self, path);
+        }
+    }
+    let mut visitor = Deletes(false);
+    visitor.visit_block(block);
+    visitor.0
+}
+
+fn is_ok_pat(pat: &Pat) -> bool {
+    matches!(
+        pat,
+        Pat::TupleStruct(ts) if ts.path.segments.last().is_some_and(|s| s.ident == "Ok")
+    )
+}
+
 /// The `T` in a fn's `-> T` return type, or `None` for `-> ()` (no arrow) —
 /// shared by [`SlopVisitor::check_catch_all_error`],
 /// [`SlopVisitor::check_context_free_propagation`], and
@@ -2048,6 +2129,34 @@ fn prod() {
             "{}",
             hits[0].location.item_path
         );
+    }
+
+    #[test]
+    fn swallowed_read_errors_in_deleting_fn_are_flagged() {
+        let findings = findings_for(
+            r#"
+fn cleanup(path: &std::path::Path, items: Vec<Result<&std::path::Path, ()>>) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = meta;
+    }
+    let _: Vec<_> = items.into_iter().filter_map(Result::ok).collect();
+    std::fs::remove_file(path).unwrap();
+}
+fn non_deleting(path: &std::path::Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = meta;
+    }
+}
+"#,
+            "slop-swallowed-read-error-delete",
+        );
+        let hits = rule_findings(&findings, SWALLOWED_RESULT_RULE);
+        assert!(
+            hits.iter()
+                .all(|hit| hit.location.item_path.ends_with("cleanup")),
+            "{hits:?}"
+        );
+        assert!(hits.len() >= 2, "{hits:?}");
     }
 
     #[test]

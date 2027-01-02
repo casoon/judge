@@ -13,6 +13,8 @@ Per pattern: how to recognize it, what triggers it, what fixes it. "judge" names
 | `char::is_whitespace` and `trim()` accept Unicode spaces | U+00A0 between two tokens | the whitespace set of the format |
 | `i64::MIN % -1` and `/ -1` panic in release builds too | exactly these values | `checked_rem`, `checked_div` |
 | `+` and `*` wrap silently in release builds, `as` truncates | largest value of the type | `checked_*`, `try_from` |
+| Variable shift inside a loop (`1u16 << (n + 1)`). judge: `shift_in_loop` | shift distance reaches type width: wraps in release and can loop forever | bound the shift distance or use `checked_shl` |
+| `.unwrap_or_default()` hides a read or parse error. judge: `silent_default` | missing/corrupt data silently looks empty or zero | propagate the error or document why empty is valid |
 
 ## Cutting, searching, replacing
 
@@ -45,7 +47,7 @@ Per pattern: how to recognize it, what triggers it, what fixes it. "judge" names
 
 | Pattern | Trigger | Fix |
 |---|---|---|
-| Recursion without a limit. judge: `recursion` (direct only) | 100,000 opening brackets in a thread with 2 MiB of stack | depth counter with an error; `Drop`, `Clone` and `Debug` of deep trees recurse too |
+| Recursion without a limit. judge: `recursion` (direct and intra-file mutual) | 100,000 opening brackets in a thread with 2 MiB of stack | depth counter with an error; `Drop`, `Clone` and `Debug` of deep trees recurse too |
 | New recursion beside an existing depth counter | nested input of the new kind | the same counter for all of them |
 | A limit ends the work without a word. judge: `silent_limit` | input just above the limit: the result says "nothing found" | an error or "not checked" with the reason |
 | Product of two numbers as memory size | `colspan * rowspan`, width * height | limit before reserving |
@@ -58,8 +60,8 @@ Per pattern: how to recognize it, what triggers it, what fixes it. "judge" names
 ## Boundary to C and WebAssembly
 
 Behind `#[wasm_bindgen]` a panic is a trap: the caller gets no error, and the instance is unusable
-afterwards. judge: `boundary_panic` shows indexing, `unwrap` and `assert` in the exported function itself,
-not in what it calls. Triggers: length 0, a length that does not fit the buffer, index at the end, a
+afterwards. judge: `boundary_panic` shows indexing, `unwrap` and `assert` in the exported function and
+in functions it transitively calls in the same file. Triggers: length 0, a length that does not fit the buffer, index at the end, a
 position inside a UTF-16 or UTF-8 character.
 
 ## Performance: note the suspicion, do not claim it

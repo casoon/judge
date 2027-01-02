@@ -429,3 +429,33 @@ fn deny_unsafe_code_is_partial_instead_of_present() {
     let report = report_for(&dir, &manifest, &[("src/lib.rs", "")]);
     assert_eq!(status(&report, "unsafe-policy"), CheckStatus::Partial);
 }
+
+#[test]
+fn scalar_struct_self_and_options_become_kani_candidates() {
+    let dir = TempDir::new("assurance-scalar-struct");
+    let source = r#"
+pub struct Date { year: i32, month: u8, day: u8 }
+impl Date {
+    pub fn days(&self) -> i64 { self.year as i64 * 365 + self.month as i64 * 30 + self.day as i64 }
+}
+pub struct Options { max_age: Option<std::time::Duration>, dry_run: bool }
+pub fn decide_coarse(opts: Options, count: u32) -> bool {
+    opts.dry_run || count + 1 > 0
+}
+"#;
+    let report = report_for(&dir, MANIFEST, &[("src/lib.rs", source)]);
+    let items: Vec<&str> = report
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.technique == Technique::Kani)
+        .map(|candidate| candidate.item.as_str())
+        .collect();
+    assert!(
+        items.iter().any(|item| item.ends_with("Date::days")),
+        "{items:?}"
+    );
+    assert!(
+        items.iter().any(|item| item.ends_with("decide_coarse")),
+        "{items:?}"
+    );
+}

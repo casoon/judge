@@ -105,6 +105,8 @@ pub enum LeadKind {
     SilentLimit,
     FloatParse,
     PlaceholderReplace,
+    SilentDefault,
+    ShiftInLoop,
     CharsCollected,
     UnicodeCase,
 }
@@ -119,6 +121,8 @@ impl LeadKind {
             Self::SilentLimit => "limit that ends the work without a word",
             Self::FloatParse => "float parsed without a finite check",
             Self::PlaceholderReplace => "placeholder replaced as plain text",
+            Self::SilentDefault => "default value that may hide a failure",
+            Self::ShiftInLoop => "variable bit shift inside a loop",
             Self::CharsCollected => "whole text collected as chars",
             Self::UnicodeCase => "Unicode case folding",
         }
@@ -147,6 +151,12 @@ impl LeadKind {
             }
             Self::PlaceholderReplace => {
                 "Can one name be the start of another (`$x` in `$x_total`), or stand inside a string?"
+            }
+            Self::SilentDefault => {
+                "Does this turn an error or missing value into an empty/default value that looks valid?"
+            }
+            Self::ShiftInLoop => {
+                "Can the shift distance reach the type width? In release builds it wraps and can loop forever."
             }
             Self::CharsCollected => {
                 "Can large input get here? This takes four bytes per character; `char_indices` reads in place."
@@ -705,6 +715,23 @@ fn find_leads(
                 });
             }
         }
+        for (item, line) in transitive_boundary_panic_leads(&call_nodes) {
+            let already = leads.iter().any(|lead| {
+                lead.kind == LeadKind::BoundaryPanic
+                    && lead.krate == krate.name
+                    && lead.file == shown
+                    && lead.item == item
+            });
+            if !already {
+                leads.push(Lead {
+                    kind: LeadKind::BoundaryPanic,
+                    krate: krate.name.clone(),
+                    item,
+                    file: shown.to_path_buf(),
+                    line,
+                });
+            }
+        }
     }
     let_chain
 }
@@ -740,14 +767,78 @@ fn exported_impl_lines(file: &syn::File) -> Vec<std::ops::RangeInclusive<usize>>
     impls.0
 }
 
-/// Lightweight per-function call summary for intra-file mutual recursion detection.
+/// Lightweight per-function call summary for intra-file mutual recursion and
+/// transitive boundary-panic detection.
 struct CallNode {
     name: String,
     qualified_name: String,
     is_method: bool,
+    is_exported: bool,
+    first_panic: Option<usize>,
     has_limit: bool,
     /// `(callee_name, call_line)` for unqualified free-fn calls, `Self::` calls, or `self.` calls.
     callees: Vec<(String, usize)>,
+}
+
+/// Finds exported functions that transitively call a function in the same file
+/// that can panic.
+fn transitive_boundary_panic_leads(nodes: &[CallNode]) -> Vec<(String, usize)> {
+    let mut by_key: BTreeMap<(bool, &str), Vec<usize>> = BTreeMap::new();
+    for (idx, node) in nodes.iter().enumerate() {
+        by_key
+            .entry((node.is_method, node.name.as_str()))
+            .or_default()
+            .push(idx);
+    }
+
+    let mut result = Vec::new();
+    for (start, node) in nodes.iter().enumerate() {
+        if !node.is_exported || node.first_panic.is_some() {
+            continue;
+        }
+        let mut hit_line = None;
+        for (callee, line) in &node.callees {
+            let Some(targets) = by_key.get(&(node.is_method, callee.as_str())) else {
+                continue;
+            };
+            if targets
+                .iter()
+                .any(|&target| target != start && reaches_panic(nodes, &by_key, target))
+            {
+                hit_line = Some(*line);
+                break;
+            }
+        }
+        if let Some(line) = hit_line {
+            result.push((node.qualified_name.clone(), line));
+        }
+    }
+    result
+}
+
+fn reaches_panic(
+    nodes: &[CallNode],
+    by_key: &BTreeMap<(bool, &str), Vec<usize>>,
+    from: usize,
+) -> bool {
+    let mut stack = vec![from];
+    let mut visited = BTreeSet::from([from]);
+    while let Some(current) = stack.pop() {
+        if nodes[current].first_panic.is_some() {
+            return true;
+        }
+        for (callee, _) in &nodes[current].callees {
+            let Some(targets) = by_key.get(&(nodes[current].is_method, callee.as_str())) else {
+                continue;
+            };
+            for &next in targets {
+                if visited.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Finds functions participating in an intra-file mutual recursion cycle (length >= 2)
@@ -877,6 +968,8 @@ fn function_leads(
         name: scan.name,
         qualified_name: site.qualified_name.clone(),
         is_method: scan.is_method,
+        is_exported,
+        first_panic: scan.first_panic,
         has_limit,
         callees: scan.callees,
     };
@@ -912,6 +1005,7 @@ struct LeadScan {
     found: BTreeMap<LeadKind, usize>,
     first_panic: Option<usize>,
     cut_is_checked: bool,
+    loop_depth: usize,
     callees: Vec<(String, usize)>,
 }
 
@@ -1062,6 +1156,35 @@ impl<'ast> Visit<'ast> for LeadScan {
         visit::visit_expr_tuple(self, tuple);
     }
 
+    fn visit_expr_while(&mut self, expr: &'ast syn::ExprWhile) {
+        self.loop_depth += 1;
+        visit::visit_expr_while(self, expr);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expr_loop(&mut self, expr: &'ast syn::ExprLoop) {
+        self.loop_depth += 1;
+        visit::visit_expr_loop(self, expr);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expr_for_loop(&mut self, expr: &'ast syn::ExprForLoop) {
+        self.loop_depth += 1;
+        visit::visit_expr_for_loop(self, expr);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expr_binary(&mut self, expr: &'ast syn::ExprBinary) {
+        use syn::spanned::Spanned;
+        if self.loop_depth > 0
+            && matches!(expr.op, syn::BinOp::Shl(_) | syn::BinOp::ShlAssign(_))
+            && !matches!(expr.right.as_ref(), syn::Expr::Lit(_))
+        {
+            self.lead(LeadKind::ShiftInLoop, expr.left.span());
+        }
+        visit::visit_expr_binary(self, expr);
+    }
+
     fn visit_expr_if(&mut self, expr: &'ast syn::ExprIf) {
         if names_a_limit(&expr.cond) && returns_nothing(&expr.then_branch) {
             self.lead(LeadKind::SilentLimit, expr.if_token.span);
@@ -1112,6 +1235,14 @@ impl<'ast> Visit<'ast> for LeadScan {
             }
             "replace" if call.args.len() == 2 && is_placeholder(&call.args[0]) => {
                 self.lead(LeadKind::PlaceholderReplace, span);
+            }
+            "unwrap_or_default" if call.args.is_empty() => {
+                self.lead(LeadKind::SilentDefault, span);
+            }
+            "unwrap_or_else"
+                if call.args.len() == 1 && compact(&call.args[0]).contains("default()") =>
+            {
+                self.lead(LeadKind::SilentDefault, span);
             }
             _ => {}
         }

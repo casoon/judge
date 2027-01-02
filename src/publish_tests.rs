@@ -233,6 +233,16 @@ fn leads(source: &str) -> Vec<LeadKind> {
             found.push(LeadKind::Recursion);
         }
     }
+    let seen_boundary: std::collections::BTreeSet<_> = call_nodes
+        .iter()
+        .filter(|node| node.is_exported && node.first_panic.is_some())
+        .map(|node| node.qualified_name.as_str())
+        .collect();
+    for (item, _) in transitive_boundary_panic_leads(&call_nodes) {
+        if !seen_boundary.contains(item.as_str()) {
+            found.push(LeadKind::BoundaryPanic);
+        }
+    }
     found
 }
 
@@ -407,7 +417,32 @@ fn exported_functions_that_can_panic() {
         leads("#[wasm_bindgen] impl H { pub fn at(&self, i: usize) -> u8 { self.d[i] } }"),
         [LeadKind::BoundaryPanic]
     );
+    assert_eq!(
+        leads(
+            "#[wasm_bindgen] pub fn entry(d: &[u8]) -> u8 { helper(d) }\nfn helper(d: &[u8]) -> u8 { d[0] }"
+        ),
+        [LeadKind::BoundaryPanic]
+    );
     assert_eq!(leads("pub fn at(d: &[u8], i: usize) -> u8 { d[i] }"), []);
+}
+
+#[test]
+fn silent_default_and_shift_in_loop_leads() {
+    assert_eq!(
+        leads("fn f(r: Result<String, ()>) -> String { r.unwrap_or_default() }"),
+        [LeadKind::SilentDefault]
+    );
+    assert_eq!(
+        leads("fn f(r: Result<Vec<u8>, ()>) -> Vec<u8> { r.unwrap_or_else(|_| Vec::default()) }"),
+        [LeadKind::SilentDefault]
+    );
+    assert_eq!(
+        leads(
+            "fn f(count: u16) { let mut n = 0u16; while (1u16 << (n + 1)) <= count { n += 1; } }"
+        ),
+        [LeadKind::ShiftInLoop]
+    );
+    assert_eq!(leads("fn f(n: u32) -> u32 { 1u32 << n }"), []);
 }
 
 #[test]
