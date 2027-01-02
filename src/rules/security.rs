@@ -367,6 +367,7 @@ pub fn analyze_file(path: &Path) -> Result<Vec<Finding>, SecurityError> {
     )?;
     let (source, ast) = (&parsed.source, &parsed.ast);
     let comments = extract_comments(source);
+    let safe_unsafe_impls = documented_unsafe_impl_ranges(ast, &comments);
 
     let mut findings = Vec::new();
     walk_functions(ast, |site| {
@@ -377,6 +378,7 @@ pub fn analyze_file(path: &Path) -> Result<Vec<Finding>, SecurityError> {
             file: path,
             item_path: &site.qualified_name,
             comments: &comments,
+            safe_unsafe_impls: &safe_unsafe_impls,
             findings: Vec::new(),
         };
         unsafe_visitor.visit_block(site.block);
@@ -594,17 +596,53 @@ fn panic_in_lib_finding(
 /// nested inside this body is a separate function that
 /// [`crate::functions::walk_functions`] already visits (and checks) on its
 /// own, so descending into it here would double-count its unsafe blocks.
+/// Line ranges of `unsafe impl` blocks that carry an adjacent `// SAFETY:`
+/// comment directly above the `unsafe` keyword. An `unsafe { .. }` block inside
+/// such an `impl` inherits that documented safety rationale.
+fn documented_unsafe_impl_ranges(
+    ast: &syn::File,
+    comments: &[CommentSpan],
+) -> Vec<std::ops::RangeInclusive<usize>> {
+    struct Visitor<'a> {
+        comments: &'a [CommentSpan],
+        ranges: Vec<std::ops::RangeInclusive<usize>>,
+    }
+    impl<'ast> Visit<'ast> for Visitor<'_> {
+        fn visit_item_impl(&mut self, node: &'ast syn::ItemImpl) {
+            if let Some(unsafe_token) = node.unsafety {
+                let start = unsafe_token.span.start().line;
+                if has_adjacent_safety_comment(self.comments, start) {
+                    let end = node.brace_token.span.close().end().line;
+                    self.ranges.push(start..=end);
+                }
+            }
+            visit::visit_item_impl(self, node);
+        }
+    }
+    let mut visitor = Visitor {
+        comments,
+        ranges: Vec::new(),
+    };
+    visitor.visit_file(ast);
+    visitor.ranges
+}
+
 struct UnsafeVisitor<'a> {
     file: &'a Path,
     item_path: &'a str,
     comments: &'a [CommentSpan],
+    safe_unsafe_impls: &'a [std::ops::RangeInclusive<usize>],
     findings: Vec<Finding>,
 }
 
 impl<'ast> Visit<'ast> for UnsafeVisitor<'_> {
     fn visit_expr_unsafe(&mut self, node: &'ast ExprUnsafe) {
         let start_line = node.span().start().line;
-        if !has_adjacent_safety_comment(self.comments, start_line) {
+        let covered_by_impl = self
+            .safe_unsafe_impls
+            .iter()
+            .any(|range| range.contains(&start_line));
+        if !covered_by_impl && !has_adjacent_safety_comment(self.comments, start_line) {
             self.findings.push(unsafe_surface_finding(
                 self.file,
                 node.span(),
@@ -1404,6 +1442,21 @@ mod tests {
             "security-unsafe-preceding-comment",
         );
         assert!(rule_findings(&findings, UNSAFE_SURFACE_RULE).is_empty());
+    }
+
+    #[test]
+    fn unsafe_block_inside_documented_unsafe_impl_is_not_flagged() {
+        let findings = findings_for(
+            "// SAFETY: invariants uphold the unsafe trait contract\nunsafe impl Marker for Foo {\n    fn f(&self) {\n        unsafe {\n            std::hint::unreachable_unchecked();\n        }\n    }\n}\n",
+            "security-unsafe-impl-comment",
+        );
+        assert!(rule_findings(&findings, UNSAFE_SURFACE_RULE).is_empty());
+
+        let undocumented = findings_for(
+            "unsafe impl Marker for Foo {\n    fn f(&self) {\n        unsafe {\n            std::hint::unreachable_unchecked();\n        }\n    }\n}\n",
+            "security-unsafe-impl-no-comment",
+        );
+        assert_eq!(rule_findings(&undocumented, UNSAFE_SURFACE_RULE).len(), 1);
     }
 
     #[test]

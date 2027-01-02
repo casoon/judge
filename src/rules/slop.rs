@@ -233,6 +233,7 @@ pub fn analyze_file(
         visitor_trait_impl_stack: Vec::new(),
         drop_impl_stack: Vec::new(),
         in_drop_drop_body: false,
+        kani_depth: 0,
         documented_lines: documented_lines(source),
         known_fns,
         asserting_fns,
@@ -355,6 +356,10 @@ struct SlopVisitor<'a> {
     /// idiomatic `let _ = ...;` there (see todo.md §G1 `swallowed-result`:
     /// `drop` cannot return a `Result`, so discarding is the only option).
     in_drop_drop_body: bool,
+    /// Nesting depth inside `#[cfg(kani)]` modules/functions or `#[kani::proof*]`
+    /// harnesses. Discarding results there is proof-harness plumbing, not a
+    /// swallowed production error.
+    kani_depth: usize,
     /// Lines a `let _ = ...;` starting on them counts as documented for
     /// `swallowed-result` (see [`documented_lines`]).
     documented_lines: std::collections::HashSet<usize>,
@@ -696,12 +701,19 @@ impl SlopVisitor<'_> {
 impl<'ast> Visit<'ast> for SlopVisitor<'_> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         let gated = self.enter_feature_gated(&node.attrs);
+        let kani = is_kani_scope(&node.attrs);
+        if kani {
+            self.kani_depth += 1;
+        }
         if node.content.is_some() {
             self.path.push(node.ident.to_string());
             visit::visit_item_mod(self, node);
             self.path.pop();
         } else {
             visit::visit_item_mod(self, node);
+        }
+        if kani {
+            self.kani_depth -= 1;
         }
         self.exit_feature_gated(gated);
     }
@@ -753,7 +765,14 @@ impl<'ast> Visit<'ast> for SlopVisitor<'_> {
         self.check_assertion_free_test(node);
         self.check_generic_naming_item_fn(node);
         let gated = self.enter_fn(&node.vis, &node.attrs, &node.sig, &node.block, node.span());
+        let kani = is_kani_scope(&node.attrs);
+        if kani {
+            self.kani_depth += 1;
+        }
         visit::visit_item_fn(self, node);
+        if kani {
+            self.kani_depth -= 1;
+        }
         self.exit_feature_gated(gated);
         self.path.pop();
     }
@@ -796,6 +815,7 @@ impl<'ast> Visit<'ast> for SlopVisitor<'_> {
     /// adjacent comment documents the discard (see [`documented_lines`]).
     fn visit_local(&mut self, node: &'ast Local) {
         if !self.in_drop_drop_body
+            && self.kani_depth == 0
             && matches!(node.pat, Pat::Wild(_))
             && !self.documented_lines.contains(&node.span().start().line)
             && let Some(init) = &node.init
@@ -820,6 +840,7 @@ impl<'ast> Visit<'ast> for SlopVisitor<'_> {
     /// body, same rationale as [`Self::visit_local`] above.
     fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         if !self.in_drop_drop_body
+            && self.kani_depth == 0
             && let Stmt::Expr(Expr::MethodCall(call), Some(_)) = stmt
             && call.method == "ok"
         {
@@ -1450,6 +1471,27 @@ fn has_feature_cfg(attrs: &[Attribute]) -> bool {
         .any(|attr| attr.path().is_ident("cfg") && quote!(#attr).to_string().contains("feature"))
 }
 
+/// Whether `attrs` mark a `#[cfg(kani)]` item or a `#[kani::proof*]` harness.
+fn is_kani_scope(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if attr.path().is_ident("cfg") {
+            attr.parse_args::<syn::Meta>()
+                .is_ok_and(|meta| matches!(meta, syn::Meta::Path(path) if path.is_ident("kani")))
+        } else {
+            let mut segments = attr.path().segments.iter();
+            matches!(
+                (segments.next(), segments.next()),
+                (Some(first), Some(second))
+                    if first.ident == "kani"
+                        && matches!(
+                            second.ident.to_string().as_str(),
+                            "proof" | "proof_for_contract"
+                        )
+            )
+        }
+    })
+}
+
 /// The `T` in a fn's `-> T` return type, or `None` for `-> ()` (no arrow) —
 /// shared by [`SlopVisitor::check_catch_all_error`],
 /// [`SlopVisitor::check_context_free_propagation`], and
@@ -1974,6 +2016,38 @@ mod tests {
         );
         let hits = rule_findings(&findings, SWALLOWED_RESULT_RULE);
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn swallowed_result_inside_kani_harness_is_not_flagged() {
+        let findings = findings_for(
+            r#"
+fn fallible() -> Result<i32, ()> { Ok(1) }
+#[cfg(kani)]
+mod proofs {
+    #[kani::proof]
+    fn check() {
+        let _ = super::fallible();
+        super::fallible().ok();
+    }
+}
+#[kani::proof]
+fn standalone_proof() {
+    let _ = fallible();
+}
+fn prod() {
+    let _ = fallible();
+}
+"#,
+            "slop-swallowed-result-kani",
+        );
+        let hits = rule_findings(&findings, SWALLOWED_RESULT_RULE);
+        assert_eq!(hits.len(), 1);
+        assert!(
+            hits[0].location.item_path.ends_with("prod"),
+            "{}",
+            hits[0].location.item_path
+        );
     }
 
     #[test]

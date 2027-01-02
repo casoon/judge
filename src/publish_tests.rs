@@ -210,17 +210,29 @@ fn large_test_data_in_the_archive_is_a_gap() {
     assert_eq!(package.largest[0].path, "tests/corpus/big.txt");
 }
 
-/// The kinds of leads in one function.
+/// The kinds of leads in a source snippet (including intra-file mutual recursion).
 fn leads(source: &str) -> Vec<LeadKind> {
     let file = syn::parse_file(source).unwrap();
     let exported = exported_impl_lines(&file);
     let mut found = Vec::new();
+    let mut seen_recursion = std::collections::BTreeSet::new();
+    let mut call_nodes = Vec::new();
     walk_functions(&file, |site| {
         let line = site.ident_span.start().line;
         let is_exported =
             is_foreign_boundary(&site) || exported.iter().any(|lines| lines.contains(&line));
-        found.extend(function_leads(&site, is_exported).into_keys());
+        let (kinds, node) = function_leads(&site, is_exported);
+        if kinds.contains_key(&LeadKind::Recursion) {
+            seen_recursion.insert(node.qualified_name.clone());
+        }
+        call_nodes.push(node);
+        found.extend(kinds.into_keys());
     });
+    for (item, _) in mutual_recursion_leads(&call_nodes) {
+        if !seen_recursion.contains(&item) {
+            found.push(LeadKind::Recursion);
+        }
+    }
     found
 }
 
@@ -332,8 +344,13 @@ fn recursion_counts_only_without_a_visible_limit() {
         leads("impl P { fn expr(&mut self) { self.expr(); } }"),
         [LeadKind::Recursion]
     );
+    assert_eq!(
+        leads("fn a() { b(); }\nfn b() { a(); }"),
+        [LeadKind::Recursion, LeadKind::Recursion]
+    );
     for harmless in [
         "fn walk(n: &Node, depth: u32) { if depth < 9 { walk(n, depth + 1); } }",
+        "fn a(depth: u32) { if depth < 9 { b(depth + 1); } }\nfn b(depth: u32) { a(depth); }",
         // Delegation to another value or type of the same method name.
         "impl P { fn expr(&self) { self.inner.expr(); } }",
         "impl P { fn new() { Q::new(); } }",

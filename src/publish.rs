@@ -664,6 +664,7 @@ fn find_leads(
             }
         };
         let exported = exported_impl_lines(&parsed.ast);
+        let mut call_nodes: Vec<CallNode> = Vec::new();
         walk_functions(&parsed.ast, |site| {
             if site.is_test_context {
                 return;
@@ -677,18 +678,33 @@ fn find_leads(
             let is_exported = is_foreign_boundary(&site)
                 || (matches!(site.vis, Some(syn::Visibility::Public(_)))
                     && exported.iter().any(|lines| lines.contains(&start)));
-            leads.extend(
-                function_leads(&site, is_exported)
-                    .into_iter()
-                    .map(|(kind, line)| Lead {
-                        kind,
-                        krate: krate.name.clone(),
-                        item: site.qualified_name.clone(),
-                        file: shown.to_path_buf(),
-                        line,
-                    }),
-            );
+            let (found, node) = function_leads(&site, is_exported);
+            call_nodes.push(node);
+            leads.extend(found.into_iter().map(|(kind, line)| Lead {
+                kind,
+                krate: krate.name.clone(),
+                item: site.qualified_name.clone(),
+                file: shown.to_path_buf(),
+                line,
+            }));
         });
+        for (item, line) in mutual_recursion_leads(&call_nodes) {
+            let already = leads.iter().any(|lead| {
+                lead.kind == LeadKind::Recursion
+                    && lead.krate == krate.name
+                    && lead.file == shown
+                    && lead.item == item
+            });
+            if !already {
+                leads.push(Lead {
+                    kind: LeadKind::Recursion,
+                    krate: krate.name.clone(),
+                    item,
+                    file: shown.to_path_buf(),
+                    line,
+                });
+            }
+        }
     }
     let_chain
 }
@@ -724,8 +740,84 @@ fn exported_impl_lines(file: &syn::File) -> Vec<std::ops::RangeInclusive<usize>>
     impls.0
 }
 
+/// Lightweight per-function call summary for intra-file mutual recursion detection.
+struct CallNode {
+    name: String,
+    qualified_name: String,
+    is_method: bool,
+    has_limit: bool,
+    /// `(callee_name, call_line)` for unqualified free-fn calls, `Self::` calls, or `self.` calls.
+    callees: Vec<(String, usize)>,
+}
+
+/// Finds functions participating in an intra-file mutual recursion cycle (length >= 2)
+/// where none of the functions along the cycle mention a depth/limit guard.
+fn mutual_recursion_leads(nodes: &[CallNode]) -> Vec<(String, usize)> {
+    let mut by_key: BTreeMap<(bool, &str), Vec<usize>> = BTreeMap::new();
+    for (idx, node) in nodes.iter().enumerate() {
+        by_key
+            .entry((node.is_method, node.name.as_str()))
+            .or_default()
+            .push(idx);
+    }
+
+    let mut result = Vec::new();
+    for start in 0..nodes.len() {
+        if nodes[start].has_limit {
+            continue;
+        }
+        let mut first_line = None;
+        for (callee, line) in &nodes[start].callees {
+            let Some(targets) = by_key.get(&(nodes[start].is_method, callee.as_str())) else {
+                continue;
+            };
+            if targets.iter().any(|&target| {
+                target != start
+                    && !nodes[target].has_limit
+                    && reaches(nodes, &by_key, target, start)
+            }) {
+                first_line = Some(*line);
+                break;
+            }
+        }
+        if let Some(line) = first_line {
+            result.push((nodes[start].qualified_name.clone(), line));
+        }
+    }
+    result
+}
+
+fn reaches(
+    nodes: &[CallNode],
+    by_key: &BTreeMap<(bool, &str), Vec<usize>>,
+    from: usize,
+    goal: usize,
+) -> bool {
+    let mut stack = vec![from];
+    let mut visited = BTreeSet::from([from]);
+    while let Some(current) = stack.pop() {
+        for (callee, _) in &nodes[current].callees {
+            let Some(targets) = by_key.get(&(nodes[current].is_method, callee.as_str())) else {
+                continue;
+            };
+            for &next in targets {
+                if next == goal {
+                    return true;
+                }
+                if !nodes[next].has_limit && visited.insert(next) {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    false
+}
+
 /// At most one lead per kind and function: the first place.
-fn function_leads(site: &FunctionSite<'_>, is_exported: bool) -> BTreeMap<LeadKind, usize> {
+fn function_leads(
+    site: &FunctionSite<'_>,
+    is_exported: bool,
+) -> (BTreeMap<LeadKind, usize>, CallNode) {
     let text_params = site
         .sig
         .inputs
@@ -765,7 +857,7 @@ fn function_leads(site: &FunctionSite<'_>, is_exported: bool) -> BTreeMap<LeadKi
     {
         found.remove(&LeadKind::StrSlice);
     }
-    if mentions(&[
+    let has_limit = mentions(&[
         "depth",
         "level",
         "limit",
@@ -774,13 +866,21 @@ fn function_leads(site: &FunctionSite<'_>, is_exported: bool) -> BTreeMap<LeadKi
         "fuel",
         "tiefe",
         "max_",
-    ]) {
+    ]);
+    if has_limit {
         found.remove(&LeadKind::Recursion);
     }
     if let (true, Some(line)) = (is_exported, scan.first_panic) {
         found.insert(LeadKind::BoundaryPanic, line);
     }
-    found
+    let node = CallNode {
+        name: scan.name,
+        qualified_name: site.qualified_name.clone(),
+        is_method: scan.is_method,
+        has_limit,
+        callees: scan.callees,
+    };
+    (found, node)
 }
 
 /// `&str` or `String`, also behind a reference.
@@ -812,6 +912,7 @@ struct LeadScan {
     found: BTreeMap<LeadKind, usize>,
     first_panic: Option<usize>,
     cut_is_checked: bool,
+    callees: Vec<(String, usize)>,
 }
 
 impl LeadScan {
@@ -1020,11 +1121,13 @@ impl<'ast> Visit<'ast> for LeadScan {
                 self.lead(LeadKind::CharsCollected, span);
             }
         }
-        if self.is_method
-            && call.method == self.name
-            && name_of(&call.receiver).is_some_and(|receiver| receiver == "self")
-        {
-            self.lead(LeadKind::Recursion, span);
+        if self.is_method && name_of(&call.receiver).is_some_and(|receiver| receiver == "self") {
+            if call.method == self.name {
+                self.lead(LeadKind::Recursion, span);
+            } else {
+                self.callees
+                    .push((call.method.to_string(), span.start().line));
+            }
         }
         visit::visit_expr_method_call(self, call);
     }
@@ -1039,11 +1142,19 @@ impl<'ast> Visit<'ast> for LeadScan {
                 .collect();
             let span = call.paren_token.span.join();
             match segments.as_slice() {
-                [name] if !self.is_method && *name == self.name => {
-                    self.lead(LeadKind::Recursion, span);
+                [name] if !self.is_method => {
+                    if *name == self.name {
+                        self.lead(LeadKind::Recursion, span);
+                    } else {
+                        self.callees.push((name.clone(), span.start().line));
+                    }
                 }
-                [owner, name] if owner == "Self" && *name == self.name => {
-                    self.lead(LeadKind::Recursion, span);
+                [owner, name] if owner == "Self" => {
+                    if *name == self.name {
+                        self.lead(LeadKind::Recursion, span);
+                    } else {
+                        self.callees.push((name.clone(), span.start().line));
+                    }
                 }
                 [.., ty, name] if name == "from_str" && FLOAT_TYPES.contains(&ty.as_str()) => {
                     self.lead(LeadKind::FloatParse, span);
